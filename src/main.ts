@@ -1,5 +1,5 @@
 // The process: reads the settings (a wrong one stops the start, naming it), opens print-bridge.sqlite, runs the minute (tracker.ts), the live
-// round every 3 s (live.ts) and the inventory every five minutes (inventory.ts), each on its own so one can't hold up another, and answers
+// round every 3 s (live.ts) the inventory every five minutes (inventory.ts) and the planner's measured values every hour (planner.ts), each on its own so one can't hold up another, and answers
 // HTTP on PORT (server.ts). SIGTERM stops the timers and closes the database.
 import { createServer } from "node:http";
 import { adoptOldState } from "./adopt.ts";
@@ -7,6 +7,7 @@ import { loadConfig } from "./config.ts";
 import { INVENTORY_EVERY_MS, refreshInventory } from "./inventory.ts";
 import { createLive, LIVE_EVERY_MS, liveRound } from "./live.ts";
 import { log } from "./log.ts";
+import { PLANNER_EVERY_MS, pushToPlanner } from "./planner.ts";
 import { openRuntime } from "./runtime.ts";
 import { handle, MAX_BODY_BYTES, type Jobs } from "./server.ts";
 import { tick } from "./tracker.ts";
@@ -39,6 +40,7 @@ const timers = [
   every(INVENTORY_EVERY_MS, async () => {
     if (await refreshInventory(rt)) jobs.inventory = rt.clock().getTime();
   }),
+  every(PLANNER_EVERY_MS, () => pushToPlanner(rt)),
 ];
 
 const server = createServer((req, res) => {

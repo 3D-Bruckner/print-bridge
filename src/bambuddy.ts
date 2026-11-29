@@ -12,6 +12,8 @@ export type Print = {
   completedAt: string | null;
   seconds: number | null;
   grams: number | null;
+  /** The filament types the print used ("PLA", "PETG"), from Bambuddy's "PLA, PETG". */
+  materials: string[];
 };
 
 type Raw = {
@@ -23,6 +25,7 @@ type Raw = {
   completed_at?: string | null;
   actual_time_seconds?: number | null;
   filament_used_grams?: number | null;
+  filament_type?: string | null;
 };
 
 const STATUS: Record<string, Print["status"]> = { printing: "printing", completed: "completed", failed: "failed", cancelled: "failed" };
@@ -48,6 +51,10 @@ export async function recentPrints(rt: Runtime, limit = 20): Promise<Print[]> {
       completedAt: a.completed_at ?? null,
       seconds: typeof a.actual_time_seconds === "number" ? a.actual_time_seconds : null,
       grams: typeof a.filament_used_grams === "number" ? a.filament_used_grams : null,
+      materials: (a.filament_type ?? "")
+        .split(",")
+        .map((m) => m.trim().toUpperCase())
+        .filter(Boolean),
     }))
     .sort((a, b) => Number(a.id) - Number(b.id));
 }
