@@ -12,6 +12,9 @@ export type Config = {
   controlToken: string | null;
   /** PRINT_COSTS_TOKEN: what the portfolio sends to read the purchase costs. Without it they are unreadable. */
   costsToken: string | null;
+  /** PRINT_PLANNER_URL, PRINT_PLANNER_TOKEN: the planner and an API token of it, for the measured grams and hours per print. Without
+   *  both nothing is sent. PRINT_PLANNER_STREAM: the stream they belong to. */
+  planner: { url: string; token: string; stream: string } | null;
   /** PRINT_NTFY_URL: the topic Marcel's pushes go to. */
   ntfyUrl?: string;
   /** PRINT_CAMERA_NTFY_URL: the printer's topic, for the dead-camera alert. Default: PRINT_NTFY_URL. */
@@ -36,6 +39,9 @@ const schema = z.object({
   PRINT_NTFY_URL: z.preprocess(blank, z.url({ protocol: /^https?$/, error: "PRINT_NTFY_URL must be an http(s) URL" }).optional()),
   PRINT_CAMERA_NTFY_URL: z.preprocess(blank, z.url({ protocol: /^https?$/, error: "PRINT_CAMERA_NTFY_URL must be an http(s) URL" }).optional()),
   PRINT_QUOTE_PATTERN: optional,
+  PRINT_PLANNER_URL: z.preprocess(blank, z.url({ protocol: /^https?$/, error: "PRINT_PLANNER_URL must be an http(s) URL" }).optional()),
+  PRINT_PLANNER_TOKEN: optional,
+  PRINT_PLANNER_STREAM: optional,
   DATA_DIR: optional,
   PORT: z.preprocess(blank, z.coerce.number({ error: "PORT must be a port number" }).int().min(1).max(65535).optional()),
 });
@@ -66,6 +72,10 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     invoiceNinja: { url: trim(e.PRINT_INVOICENINJA_URL), token: e.PRINT_INVOICENINJA_TOKEN ?? null },
     controlToken: e.PRINT_CONTROL_TOKEN ?? null,
     costsToken: e.PRINT_COSTS_TOKEN ?? null,
+    planner:
+      e.PRINT_PLANNER_URL && e.PRINT_PLANNER_TOKEN
+        ? { url: trim(e.PRINT_PLANNER_URL), token: e.PRINT_PLANNER_TOKEN, stream: e.PRINT_PLANNER_STREAM ?? "3d-bruckner" }
+        : null,
     quotePattern,
     dataDir: e.DATA_DIR ?? "/data",
     port: e.PORT ?? 8080,
