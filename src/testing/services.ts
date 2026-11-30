@@ -21,6 +21,8 @@ export function fakeServices(rt: Runtime, printer: Printer) {
   const archives = new Map<string, Record<string, unknown>>();
   const invoices = new Map<string, FakeInvoice>();
   const pushes: { title: string; message: string }[] = [];
+  /** The priority of each push, in the same order. */
+  const priorities: number[] = [];
   let fail: (c: Call) => Response | undefined = () => undefined;
   let n = 0;
   const f = fakeFetch(async (c) => {
@@ -29,6 +31,7 @@ export function fakeServices(rt: Runtime, printer: Printer) {
     const url = new URL(c.url);
     if (rt.config.ntfyUrl && c.url.startsWith(rt.config.ntfyUrl)) {
       pushes.push({ title: c.headers.title!, message: String(c.body) });
+      priorities.push(Number(c.headers.priority));
       return new Response("ok");
     }
     if (c.url.startsWith(`${rt.config.bambuddy.url}/api/v1/archives/`)) {
@@ -94,6 +97,7 @@ export function fakeServices(rt: Runtime, printer: Printer) {
     quotes,
     invoices,
     pushes,
+    priorities,
     quote: (number: string, over: Partial<FakeQuote> = {}) => {
       const q: FakeQuote = {
         id: `q${++n}`,
