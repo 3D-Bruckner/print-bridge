@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { configured } from "./config.ts";
 import { keptColors, keptCosts } from "./inventory.ts";
 import { currentLive, setHidden, type Live } from "./live.ts";
+import { controlPage, PAGE_CSP } from "./page.ts";
 import type { Runtime } from "./runtime.ts";
 import { lastOk } from "./tracker.ts";
 
@@ -32,15 +33,6 @@ function bearer(header: string | undefined, token: string | null): boolean {
   return timingSafeEqual(digest(header.slice("Bearer ".length)), digest(token));
 }
 
-function page(hidden: boolean): string {
-  const [title, text, value, button] = hidden
-    ? ["Verborgen", "Dieser Druck erscheint nicht auf 3dbruckner.de. Nach dem Druck wird wieder alles öffentlich.", "0", "Wieder öffentlich machen"]
-    : ["Öffentlich", "Laufende Drucke erscheinen live auf 3dbruckner.de.", "1", "Diesen Druck verbergen"];
-  return `<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>3D-Drucker live</title><style>:root{color-scheme:light dark}body{font:17px system-ui;max-width:26rem;margin:15vh auto;padding:0 1.25rem}h1{font-size:2rem;margin:.2rem 0}small{opacity:.7}button{font:inherit;width:100%;padding:.9rem;margin-top:1rem;cursor:pointer}</style>
-<small>3D-Drucker live</small><h1>${title}</h1><p>${text}</p><form method="post" action="/visibility"><input type="hidden" name="hidden" value="${value}"><button>${button}</button></form></html>`;
-}
-
 /** Which jobs have had no success for too long. A job counts from the bridge's start until its first success. */
 export function staleJobs(rt: Runtime, jobs: Jobs): string[] {
   if (!configured(rt.config)) return [];
@@ -50,13 +42,31 @@ export function staleJobs(rt: Runtime, jobs: Jobs): string[] {
   return (Object.keys(STALE_AFTER_MS) as (keyof typeof STALE_AFTER_MS)[]).filter((k) => now - (last[k] ?? jobs.startedAt) > STALE_AFTER_MS[k]);
 }
 
+/** The form's one value of this name; null for none or several. */
+const only = (form: URLSearchParams, name: string): string | null => (form.getAll(name).length === 1 ? form.get(name) : null);
+const flag = (value: string | null): boolean | null => (value === "1" ? true : value === "0" ? false : null);
+
+function switchHidden(rt: Runtime, live: Live, form: URLSearchParams): boolean {
+  const hidden = flag(only(form, "hidden"));
+  if (hidden === null) return false;
+  setHidden(rt, live, hidden);
+  return true;
+}
+
+/** "Erledigt" and its undoing: the entry in the log and nothing else. */
+function markEvent(rt: Runtime, form: URLSearchParams): boolean {
+  const id = only(form, "id");
+  const done = flag(only(form, "done"));
+  if (done === null || !id || !/^[1-9]\d{0,14}$/.test(id)) return false;
+  return rt.store.markEvent(Number(id), done, rt.clock().toISOString());
+}
+
 function route(rt: Runtime, live: Live, jobs: Jobs, r: Request): Answer {
   const { method, path } = r;
-  if (method === "POST" && path === "/control/visibility") {
+  if (method === "POST" && (path === "/control/visibility" || path === "/control/event")) {
     if (!bearer(r.header("authorization"), rt.config.controlToken) || r.header("sec-fetch-site") !== "same-origin") return plain(403, "forbidden");
-    const values = new URLSearchParams(r.body.toString()).getAll("hidden");
-    if (values.length !== 1 || (values[0] !== "0" && values[0] !== "1")) return plain(400, "bad value");
-    setHidden(rt, live, values[0] === "1");
+    const form = new URLSearchParams(r.body.toString());
+    if (!(path === "/control/event" ? markEvent(rt, form) : switchHidden(rt, live, form))) return plain(400, "bad value");
     return { status: 303, headers: { "Cache-Control": "no-store", Location: "/" }, body: null };
   }
   if (method !== "GET" && method !== "HEAD") return plain(404, "not found");
@@ -67,7 +77,11 @@ function route(rt: Runtime, live: Live, jobs: Jobs, r: Request): Answer {
   }
   if (path === "/control") {
     if (!bearer(r.header("authorization"), rt.config.controlToken)) return plain(403, "forbidden");
-    return { status: 200, headers: { "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8" }, body: page(live.hidden) };
+    return {
+      status: 200,
+      headers: { "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": PAGE_CSP },
+      body: controlPage(rt, live.hidden),
+    };
   }
   if (path === "/costs") {
     if (!bearer(r.header("authorization"), rt.config.costsToken)) return plain(401, "unauthorized");

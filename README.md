@@ -16,7 +16,7 @@ flowchart LR
   V["Browser"] -->|"/status.json, /live.jpg"| C
   W["Website build"] -->|"/colors.json"| C
   P["Portfolio"] -->|"/costs, token"| C
-  H["Hide page, behind a sign-in"] -->|"/control, token"| C
+  H["Page, behind a sign-in"] -->|"/control, token"| C
   C --> PB
 ```
 
@@ -32,21 +32,21 @@ A print finds its job by the quote's or the invoice's number in its name (`3D-AN
 
 **Live picture, every 3 s:** while a print runs and isn't hidden, visitors get the camera picture and the status, progress and end time, never the job's name. A failed status, a failed camera or a picture older than 30 s reads as "not printing". A running print without a picture for 10 minutes sends one push.
 
-**Hide switch:** `/control`, one page with one button. It needs the control token, so it belongs behind a sign-in, with the proxy adding the token once someone is signed in. A dashboard of both sides is planned to grow from it (#13). A hidden print stays hidden through a restart and returns to public when it ends.
+**Page:** `/control` shows what hangs, with what to do about it, the hide switch and the newest log entries ([ADR 0009](docs/adr/0009-a-log-and-one-page-over-it.md)). It needs the control token, so it belongs behind a sign-in, with the proxy adding the token once someone is signed in. "Erledigt" closes an entry and changes nothing else. A hidden print stays hidden through a restart and returns to public when it ends.
 
-**Log:** each decision and its reason is recorded in the database for 90 days; what needs Marcel stays open until it is solved. Nothing shows it yet (#13).
+**Log:** each decision and its reason is recorded in the database for 90 days; what needs Marcel stays open until it is solved.
 
 **Inventory, every five minutes:** the public colours for the site's build, and the average purchase cost per kilogram for the portfolio's signed-in form. Both stay when Bambuddy is away.
 
 ## What it serves
 
-| Path                                       | Who                                               | What                                                                     |
-| ------------------------------------------ | ------------------------------------------------- | ------------------------------------------------------------------------ |
-| `GET /status.json`, `GET /live.jpg`        | Everyone                                          | The live print                                                           |
-| `GET /colors.json`                         | Everyone                                          | Colour, material, finish and swatch                                      |
-| `GET /costs`                               | Portfolio, with `PRINT_COSTS_TOKEN`               | Average purchase cost per kilogram                                       |
-| `GET /control`, `POST /control/visibility` | The hide page's Caddy, with `PRINT_CONTROL_TOKEN` | The hide switch                                                          |
-| `GET /health`                              | The private network                               | Database, last good minute, and `stale`: the jobs with no recent success |
+| Path                                                              | Who                                          | What                                                                     |
+| ----------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------ |
+| `GET /status.json`, `GET /live.jpg`                               | Everyone                                     | The live print                                                           |
+| `GET /colors.json`                                                | Everyone                                     | Colour, material, finish and swatch                                      |
+| `GET /costs`                                                      | Portfolio, with `PRINT_COSTS_TOKEN`          | Average purchase cost per kilogram                                       |
+| `GET /control`, `POST /control/visibility`, `POST /control/event` | The page's Caddy, with `PRINT_CONTROL_TOKEN` | What hangs, the hide switch, the log                                     |
+| `GET /health`                                                     | The private network                          | Database, last good minute, and `stale`: the jobs with no recent success |
 
 ## Deploying
 
