@@ -416,3 +416,14 @@ describe("what the log says when Invoice Ninja misbehaves", () => {
     expect(rt.store.getState("converting")).toBe("");
   });
 });
+
+it("names an invoice without a number, in the log and in the push", async () => {
+  const { rt, inv, svc, print } = await job();
+  svc.pushes.length = 0;
+  inv.number = "";
+  await print(running("Vase"));
+  expect(newest(rt)![3]).toBe("Privat: keine Nummer, es warteten (ohne Nummer)");
+  expect(svc.pushes[0]!.message).toContain("Es warten: (ohne Nummer).");
+  await print(running(`${AN} Vase`, "2026-11-21T09:20:00+00:00"));
+  expect(newest(rt)![2]).toBe("(ohne Nummer)");
+});

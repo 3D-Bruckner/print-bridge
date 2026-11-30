@@ -1,6 +1,6 @@
 // The signed-in page: what hangs, the hide switch, the log.
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NewEvent } from "./db/store.ts";
 import { createLive, type Live } from "./live.ts";
 import type { Runtime } from "./runtime.ts";
@@ -190,4 +190,32 @@ describe("an unreadable log", () => {
 it.each(["/control/event", "/control/visibility"])("leads from %s back to the page, where a new sign-in ends", (path) => {
   const a = ask("GET", path);
   expect([a.status, a.headers.Location, a.body]).toEqual([303, "/", null]);
+});
+
+describe("what hangs", () => {
+  it("has the newest first", () => {
+    add({ subject: "Alt.", openKey: "print:1" });
+    add({ subject: "Neu.", openKey: "print:2" });
+    expect(part("hang").match(/(Alt|Neu)\.(?=<\/p>)/g)).toEqual(["Neu.", "Alt."]);
+  });
+
+  it("says when the bridge saw it solved, also after Erledigt", () => {
+    const id = add({ openKey: "minute" });
+    mark(id, 1);
+    rt.store.closeEvents("minute", "2026-11-21T09:30:00.000Z");
+    expect(part("log")).toContain("Gelöst um 10:30");
+  });
+
+  it("makes a thousand entries without formatting each from scratch", () => {
+    for (let i = 0; i < 1000; i++) add({ openKey: `print:${i}` });
+    const made = vi.spyOn(Intl, "DateTimeFormat");
+    const locale = [vi.spyOn(Date.prototype, "toLocaleDateString"), vi.spyOn(Date.prototype, "toLocaleTimeString"), vi.spyOn(Date.prototype, "toLocaleString")];
+    try {
+      expect(part("hang")).toContain("1000 Dinge brauchen dich");
+      expect(made.mock.calls.length).toBeLessThanOrEqual(2);
+      for (const l of locale) expect(l).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });

@@ -309,3 +309,20 @@ describe("the log of a dead camera", () => {
     expect(pushes()).toHaveLength(1);
   });
 });
+
+it.each(["PAUSE", "PREPARE", "SLICING"])("a dead camera marked done stays done through %s within the same print", async (state) => {
+  const minutes = async (n: number) => {
+    for (let i = 0; i <= n; i++) {
+      await liveRound(rt, live);
+      now += 60_000;
+    }
+  };
+  camera = () => new Response("no", { status: 500 });
+  await minutes(12);
+  rt.store.markEvent(rt.store.openEvents()[0]!.id, true, rt.clock().toISOString());
+  printer = { ...printer, state };
+  await minutes(2);
+  printer = { ...printer, state: "RUNNING" };
+  await minutes(12);
+  expect(rt.store.openEvents()).toEqual([]);
+});

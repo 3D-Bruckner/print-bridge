@@ -84,7 +84,7 @@ export function openStore(dataDir: string): Store {
       void run(
         q
           .updateTable("events")
-          .set((eb) => ({ closed_at: eb.fn.coalesce("closed_at", eb.val(at)), closed_by: "bridge" as const }))
+          .set({ closed_at: at, closed_by: "bridge" })
           .where("open_key", "=", openKey)
           .where((eb) => eb.or([eb("closed_by", "is", null), eb("closed_by", "=", "marcel")])),
       ),

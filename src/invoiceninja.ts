@@ -17,16 +17,19 @@ type Raw = {
   invoice_id?: string;
   is_deleted?: boolean;
 };
+/** What pushes and the log call a quote or an invoice without a number. */
+const NO_NUMBER = "(ohne Nummer)";
+
 const toQuote = (q: Raw): Quote => ({
   id: q.id,
-  number: q.number ?? "",
+  number: q.number || NO_NUMBER,
   statusId: String(q.status_id),
   invoiceId: q.invoice_id ?? "",
   deleted: q.is_deleted === true,
 });
 const toInvoice = (i: Raw): Invoice => ({
   id: i.id,
-  number: i.number ?? "",
+  number: i.number || NO_NUMBER,
   statusId: String(i.status_id),
   druckstatus: i.custom_value2 ?? "",
   privateNotes: i.private_notes ?? "",

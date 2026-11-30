@@ -42,7 +42,7 @@ describe("an event that hangs", () => {
     add("k");
     expect(store.markEvent(id(), true, AT)).toBe(true);
     store.closeEvents("k", "2026-11-22T09:00:00.000Z");
-    expect(store.recentEvents(1)[0]).toMatchObject({ closed_at: AT, closed_by: "bridge" });
+    expect(store.recentEvents(1)[0]).toMatchObject({ closed_at: "2026-11-22T09:00:00.000Z", closed_by: "bridge" });
     add("k");
     expect([store.openEvents().length, store.recentEvents(9).length]).toEqual([1, 2]);
   });

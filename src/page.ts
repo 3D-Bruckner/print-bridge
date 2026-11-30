@@ -36,26 +36,37 @@ const TITLES: Partial<Record<EventKind, string>> = {
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ESCAPES[c]!);
 
-/** "09:15" today, "20.11., 23:59" this year, "21.11.2025, 09:15" before. */
-function when(at: string, now: Date): string {
-  const timeZone = process.env.TZ || "Europe/Berlin";
-  const date = (d: Date) => d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric", timeZone });
-  const then = new Date(at);
-  const time = then.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", timeZone });
-  if (date(then) === date(now)) return time;
-  const [day, month, year] = date(then).split(".");
-  return `${day}.${month}.${date(now).endsWith(`.${year}`) ? "" : year}, ${time}`;
+type When = (at: string) => string;
+
+/** "09:15" today, "20.11., 23:59" this year, "21.11.2025, 09:15" before. One formatter for the whole page: making one is slow. */
+function clockAt(now: Date): When {
+  const format = new Intl.DateTimeFormat("de-DE", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: process.env.TZ || "Europe/Berlin",
+  });
+  const parts = (d: Date) => Object.fromEntries(format.formatToParts(d).map((p) => [p.type, p.value]));
+  const today = parts(now);
+  return (at) => {
+    const p = parts(new Date(at));
+    const time = `${p.hour}:${p.minute}`;
+    if (p.year !== today.year) return `${p.day}.${p.month}.${p.year}, ${time}`;
+    return p.day === today.day && p.month === today.month ? time : `${p.day}.${p.month}., ${time}`;
+  };
 }
 
 const button = (e: EventRow, done: boolean, label: string) =>
   `<form method="post" action="/event"><input type="hidden" name="id" value="${e.id}"><input type="hidden" name="done" value="${done ? 1 : 0}">` +
   `<button aria-label="${label}: ${esc(e.subject)}">${label}</button></form>`;
 
-function hangs(open: EventRow[], now: Date): string {
+function hangs(open: EventRow[], when: When): string {
   if (open.length === 0) return `<section id="hang"><strong>Nichts hängt.</strong></section>`;
   const items = open.map(
     (e) =>
-      `<li><strong>${TITLES[e.kind] ?? "Offen"}</strong> <small><time>${when(e.at, now)}</time></small><p>${esc(e.subject)}</p><p>${esc(e.text)}</p>` +
+      `<li><strong>${TITLES[e.kind] ?? "Offen"}</strong> <small><time>${when(e.at)}</time></small><p>${esc(e.subject)}</p><p>${esc(e.text)}</p>` +
       `${e.todo ? `<p>${esc(e.todo)}</p>` : ""}${button(e, true, "Erledigt")}</li>`,
   );
   return `<section id="hang" class="on"><h2>${open.length === 1 ? "1 Sache braucht dich" : `${open.length} Dinge brauchen dich`}</h2><ul>${items.join("")}</ul></section>`;
@@ -69,17 +80,17 @@ function hideSwitch(hidden: boolean): string {
 }
 
 /** How an entry that hung ended, if it did. */
-function ending(e: EventRow, now: Date): string {
+function ending(e: EventRow, when: When): string {
   if (!e.open_key) return "";
   if (!e.closed_at) return "<p><small>Hängt noch</small></p>";
-  const at = when(e.closed_at, now);
+  const at = when(e.closed_at);
   const on = `${at.includes(",") ? "am" : "um"} ${at}`;
   return e.closed_by === "marcel" ? `<p><small>Erledigt ${on}</small></p>${button(e, false, "Wieder öffnen")}` : `<p><small>Gelöst ${on}</small></p>`;
 }
 
-function log(events: EventRow[], now: Date): string {
+function log(events: EventRow[], when: When): string {
   const items = events.map(
-    (e) => `<li><small><time>${when(e.at, now)}</time></small><div><strong>${esc(e.subject)}</strong><p>${esc(e.text)}</p>${ending(e, now)}</div></li>`,
+    (e) => `<li><small><time>${when(e.at)}</time></small><div><strong>${esc(e.subject)}</strong><p>${esc(e.text)}</p>${ending(e, when)}</div></li>`,
   );
   return `<section id="log"><h2>Protokoll</h2>${items.length ? `<ul>${items.join("")}</ul>` : "<p>Noch nichts passiert.</p>"}</section>`;
 }
@@ -92,9 +103,9 @@ function logged(rt: Runtime): EventRow[] {
 }
 
 /** What the store says; the hide switch must be there even when it can't be read. */
-function aroundSwitch(rt: Runtime, now: Date): [string, string] {
+function aroundSwitch(rt: Runtime, when: When): [string, string] {
   try {
-    return [hangs(rt.store.openEvents(), now), log(logged(rt), now)];
+    return [hangs(rt.store.openEvents().reverse(), when), log(logged(rt), when)];
   } catch (e) {
     rt.log.error({ error: e instanceof Error ? e.message : "error" }, "page: the log could not be read");
     return [`<section id="hang" class="on"><h2>Das Protokoll ist nicht lesbar.</h2><p>Die Datenbank von print-bridge antwortet nicht.</p></section>`, ""];
@@ -103,11 +114,12 @@ function aroundSwitch(rt: Runtime, now: Date): [string, string] {
 
 export function controlPage(rt: Runtime, hidden: boolean): string {
   const now = rt.clock();
-  const [before, after] = aroundSwitch(rt, now);
+  const when = clockAt(now);
+  const [before, after] = aroundSwitch(rt, when);
   return (
     `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<title>print-bridge</title><style>${STYLE}</style></head><body><main>` +
-    `<header><h1>print-bridge</h1><small>Geladen um ${when(now.toISOString(), now)}</small></header>` +
+    `<header><h1>print-bridge</h1><small>Geladen um ${when(now.toISOString())}</small></header>` +
     `${before}${hideSwitch(hidden)}${after}</main></body></html>`
   );
 }
