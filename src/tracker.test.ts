@@ -73,48 +73,66 @@ describe("the minute", () => {
     expect([q.status_id, q.custom_value2, svc.pushes.length]).toEqual(["3", "im Druck", 0]);
   });
 
-  it("assumes the only waiting quote for a print without a number, but never converts it", async () => {
+  it("sends nothing for a print without a number while no quote waits, but records it", async () => {
     const { rt, svc } = setup();
-    const q = svc.quote("3D-2026-0010");
+    svc.quote("3D-2026-0010", { custom_value2: "fertig" });
     await firstTick(rt);
     Object.assign(svc.printer, running("Vase"));
     await tick(rt);
-    expect(q.custom_value2).toBe("im Druck");
     Object.assign(svc.printer, finished("Vase"));
     await tick(rt);
-    expect([q.status_id, q.custom_value2]).toEqual(["3", "im Druck"]);
-    expect(q.private_notes).toContain("Gedruckt am 21.11.2026: 2 h 13 min, 48,6 g");
-    expect(svc.pushes).toEqual([
-      {
-        title: "Druck zugeordnet: 3D-2026-0010",
-        message: "Ein Druck ohne Angebotsnummer im Namen läuft; es wartet nur 3D-2026-0010, also ist er dort eingetragen.",
-      },
-      {
-        title: "Gedruckt, bitte prüfen: 3D-2026-0010",
-        message:
-          "Der Druck ohne Nummer ist fertig (2 h 13 min, 48,6 g) und bei 3D-2026-0010 eingetragen. Gehört er dazu, das Angebot in Invoice Ninja von Hand in eine Rechnung umwandeln.",
-      },
-    ]);
+    expect(svc.pushes).toEqual([]);
+    expect(rt.store.print("1")!.state).toBe("unmatched");
   });
 
-  it("leaves a print alone that fits no quote, or two, and says so once", async () => {
+  it.each([[["3D-2026-0010"]], [["3D-2026-0010", "3D-2026-0011"]]])(
+    "assigns nothing to a print without a number while %j wait, and says so once, quietly",
+    async (numbers) => {
+      const { rt, svc } = setup();
+      const quotes = numbers.map((n) => svc.quote(n));
+      await firstTick(rt);
+      Object.assign(svc.printer, running("Vase"));
+      await tick(rt);
+      await tick(rt);
+      Object.assign(svc.printer, finished("Vase"));
+      await tick(rt);
+      for (const q of quotes) expect(q.private_notes).not.toContain("Gedruckt");
+      expect(quotes.map((q) => [q.custom_value2, q.status_id])).toEqual(quotes.map(() => ["wartet", "3"]));
+      expect(svc.pushes).toEqual([
+        { title: "Druck ohne Angebotsnummer", message: `Es warten: ${numbers.join(", ")}. Gehört er dazu, ihn in Invoice Ninja von Hand eintragen.` },
+      ]);
+      expect(svc.priorities).toEqual([2]);
+    },
+  );
+
+  it("never converts for a print an older version attached by guessing", async () => {
     const { rt, svc } = setup();
-    const a = svc.quote("3D-2026-0010");
-    const b = svc.quote("3D-2026-0011");
+    const q = svc.quote("3D-2026-0010", { custom_value2: "im Druck" });
     await firstTick(rt);
-    Object.assign(svc.printer, running("Vase"));
-    await tick(rt);
-    await tick(rt);
+    rt.store.insertPrint(
+      { start: "1", task: "Vase", quote_id: q.id, quote_number: q.number, part: null, parts: null, state: "running", assumed: 1 },
+      rt.clock().toISOString(),
+    );
     Object.assign(svc.printer, finished("Vase"));
     await tick(rt);
-    expect([a.custom_value2, b.custom_value2, a.status_id, b.status_id]).toEqual(["wartet", "wartet", "3", "3"]);
-    expect(svc.pushes).toEqual([
-      {
-        title: "Druck ohne Angebot",
-        message:
-          "Ein Druck ohne Angebotsnummer im Namen läuft, und es warten 2 Angebote (3D-2026-0010, 3D-2026-0011). Ihn in Invoice Ninja von Hand eintragen; beim nächsten die Nummer in den Namen setzen (z. B. „3D-2026-0010 Vase“).",
-      },
-    ]);
+    expect(q.status_id).toBe("3");
+    expect(svc.pushes.map((p) => p.title)).toEqual(["Gedruckt, bitte prüfen: 3D-2026-0010"]);
+  });
+
+  it("still pushes loudly for a number or part suffix that is wrong", async () => {
+    const { rt, svc } = setup();
+    svc.quote("3D-2026-0010", { status_id: "2" });
+    await firstTick(rt);
+    for (const [task, start] of [
+      ["3D-2026-0099 Vase", "2026-11-21T09:10:00+00:00"],
+      ["3D-2026-0010 Vase", "2026-11-21T09:20:00+00:00"],
+      ["Vase (3/2)", "2026-11-21T09:30:00+00:00"],
+    ]) {
+      Object.assign(svc.printer, finished(task!, start));
+      await tick(rt);
+    }
+    expect(svc.pushes.map((p) => p.title)).toEqual(Array(3).fill("Druck ohne Angebot"));
+    expect(svc.priorities).toEqual([4, 4, 4]);
   });
 
   it("converts only after the last part of a print in parts", async () => {
@@ -286,7 +304,7 @@ describe("the minute", () => {
     await tick(rt);
     expect(svc.calls.filter((c) => c.method === "PUT")).toEqual([]);
     expect([q.status_id, q.custom_value2]).toEqual(["3", "wartet"]);
-    expect(svc.pushes.map((p) => p.title)).toEqual(["Druck ohne Angebot"]);
+    expect(svc.pushes).toEqual([]);
   });
 
   it("says so when a print names a deleted quote", async () => {

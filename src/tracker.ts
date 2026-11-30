@@ -5,8 +5,8 @@
 // nothing (design P8).
 //
 // Converting is the one step that is hard to undo, so it happens only when everything is certain (review of 2026-11-20, design P9): the
-// print was seen running, or began after the bridge first looked; its name carries the number of an approved quote (a print matched as
-// "the only waiting quote" is noted, never converted); every part is done; and the quote isn't converted already (a reprint is noted).
+// print was seen running, or began after the bridge first looked; its name carries the number of an approved quote;
+// every part is done; and the quote isn't converted already (a reprint is noted).
 import { recentPrints, type Print } from "./bambuddy.ts";
 import { configured } from "./config.ts";
 import { addQuoteNote, APPROVED, approvedQuotes, CONVERTED, getQuote, invoiceFor, quoteByNumber, setDruckstatus, type Quote } from "./invoiceninja.ts";
@@ -143,31 +143,30 @@ async function unmatched(rt: Runtime, id: string, name: string, message: string)
   return rt.store.print(id)!;
 }
 
-/** A print not seen before: its approved quote by number, else (noted only, never converted) the only waiting one (design P4). */
+/** A print without a quote number is private (ADR 0001): recorded, attached to nothing; while quotes wait, one push without sound. */
+async function privatePrint(rt: Runtime, p: Print, waiting: Quote[]): Promise<PrintRow> {
+  rt.store.insertPrint({ start: p.id, task: p.name, quote_id: null, quote_number: null, part: null, parts: null, state: "unmatched" }, now(rt));
+  rt.log.info({ print: p.id, waiting: waiting.length }, "print-bridge: a print without a quote number, taken as private");
+  if (waiting.length > 0)
+    await push(rt, {
+      title: "Druck ohne Angebotsnummer",
+      message: `Es warten: ${waiting.map((q) => q.number).join(", ")}. Gehört er dazu, ihn in Invoice Ninja von Hand eintragen.`,
+      priority: 2,
+    });
+  return rt.store.print(p.id)!;
+}
+
+/** A print not seen before: the approved quote its name has the number of (design P4). */
 async function begin(rt: Runtime, p: Print, waiting: Quote[]): Promise<PrintRow> {
   const number = p.name.match(rt.config.quotePattern)?.[0];
   const parts = partOf(p.name);
   if (parts === "bad") return unmatched(rt, p.id, p.name, "Ein Druck hat einen Teil-Zusatz, der nicht passt (z. B. „(3/2)“); nichts eingetragen.");
-  let quote: Quote | null;
-  let assumed = false;
-  if (number) {
-    quote = await quoteByNumber(rt, number);
-    if (!quote) return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber dieses Angebot gibt es nicht; nichts eingetragen.`);
-    if (quote.deleted) return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber das Angebot ist gelöscht; nichts eingetragen.`);
-    if (quote.statusId !== APPROVED && quote.statusId !== CONVERTED)
-      return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber das Angebot ist noch nicht angenommen; nichts eingetragen.`);
-  } else if (p.name && waiting.length === 1) {
-    quote = waiting[0]!;
-    assumed = true;
-  } else {
-    const which = waiting.length === 0 ? "kein Angebot wartet" : `es warten ${waiting.length} Angebote (${waiting.map((q) => q.number).join(", ")})`;
-    return unmatched(
-      rt,
-      p.id,
-      p.name,
-      `Ein Druck ohne Angebotsnummer im Namen läuft, und ${which}. Ihn in Invoice Ninja von Hand eintragen; beim nächsten die Nummer in den Namen setzen (z. B. „${waiting[0]?.number ?? "3D-2026-0010"} Vase“).`,
-    );
-  }
+  if (!number) return privatePrint(rt, p, waiting);
+  const quote = await quoteByNumber(rt, number);
+  if (!quote) return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber dieses Angebot gibt es nicht; nichts eingetragen.`);
+  if (quote.deleted) return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber das Angebot ist gelöscht; nichts eingetragen.`);
+  if (quote.statusId !== APPROVED && quote.statusId !== CONVERTED)
+    return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber das Angebot ist noch nicht angenommen; nichts eingetragen.`);
   rt.store.insertPrint(
     {
       start: p.id,
@@ -177,17 +176,11 @@ async function begin(rt: Runtime, p: Print, waiting: Quote[]): Promise<PrintRow>
       part: parts?.part ?? null,
       parts: parts?.parts ?? null,
       state: "running",
-      assumed: assumed ? 1 : 0,
     },
     now(rt),
   );
   if (quote.statusId === APPROVED) await setDruckstatus(rt, "quotes", quote.id, "im Druck");
-  rt.log.info({ quote: quote.number, assumed }, "print-bridge: a print started");
-  if (assumed)
-    await push(rt, {
-      title: `Druck zugeordnet: ${quote.number}`,
-      message: `Ein Druck ohne Angebotsnummer im Namen läuft; es wartet nur ${quote.number}, also ist er dort eingetragen.`,
-    });
+  rt.log.info({ quote: quote.number }, "print-bridge: a print started");
   return rt.store.print(p.id)!;
 }
 
@@ -236,6 +229,7 @@ async function finish(rt: Runtime, row: PrintRow, p: Print): Promise<void> {
       `Gedruckt: ${row.quote_number}`,
       `Gedruckt${what ? ` (${what})` : ""} und notiert; das Angebot ist nicht mehr angenommen, also keine Rechnung.`,
     );
+  // Only a print attached by a version from before ADR 0001, which still guessed the only waiting quote.
   if (row.assumed)
     return done(
       `Gedruckt, bitte prüfen: ${row.quote_number}`,
