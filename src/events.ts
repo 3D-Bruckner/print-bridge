@@ -6,4 +6,13 @@ import type { Runtime } from "./runtime.ts";
 
 export const event = (rt: Runtime, e: NewEvent): void => rt.store.addEvent(e, rt.clock().toISOString());
 
+/** Log work outside a state change: it must never hold up a print, a push or a good minute. */
+export function safely(rt: Runtime, work: () => void): void {
+  try {
+    work();
+  } catch (e) {
+    rt.log.warn({ error: e instanceof Error ? e.message : String(e) }, "print-bridge: the log could not be written");
+  }
+}
+
 export const BY_HAND = "Gehört er zu einem Auftrag, ihn am Entwurf von Hand eintragen.";

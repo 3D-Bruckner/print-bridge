@@ -99,3 +99,34 @@ describe("the log", () => {
     store.close();
   });
 });
+
+describe("pruning", () => {
+  const OLD = "2026-01-01T00:00:00.000Z";
+  const NOW = "2026-11-21T09:00:00.000Z";
+  const LIMIT = "2026-08-23T09:00:00.000Z";
+
+  it("keeps what Marcel marked done while its cause can come back", () => {
+    const { store, add, id } = setup();
+    add("held_up:q1", OLD);
+    store.markEvent(id(), true, OLD);
+    store.pruneEvents(LIMIT);
+    add("held_up:q1", NOW);
+    expect(store.openEvents()).toEqual([]);
+  });
+
+  it("goes by when an event was closed, so one just marked done can be undone", () => {
+    const { store, add, id } = setup();
+    add("print:1", OLD);
+    store.markEvent(id(), true, NOW);
+    store.pruneEvents(LIMIT);
+    expect(store.recentEvents(9)).toHaveLength(1);
+  });
+
+  it("deletes a print marked done long ago, whose cause can't come back", () => {
+    const { store, add, id } = setup();
+    add("print:1", OLD);
+    store.markEvent(id(), true, OLD);
+    store.pruneEvents(LIMIT);
+    expect(store.recentEvents(9)).toEqual([]);
+  });
+});

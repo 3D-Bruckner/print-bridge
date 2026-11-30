@@ -25,7 +25,7 @@ import {
   type Invoice,
   type Quote,
 } from "./invoiceninja.ts";
-import { BY_HAND, event } from "./events.ts";
+import { BY_HAND, event, safely } from "./events.ts";
 import type { PrintRow } from "./db/store.ts";
 import { push } from "./push.ts";
 import type { Runtime } from "./runtime.ts";
@@ -68,11 +68,13 @@ export async function tick(rt: Runtime): Promise<void> {
   health.set(rt.store, h);
   try {
     await minute(rt);
-    rt.store.closeEvents(MINUTE, now(rt));
-    rt.store.pruneEvents(new Date(rt.clock().getTime() - KEPT_MS).toISOString());
     h.failures = 0;
     h.told = false;
     h.lastOk = now(rt);
+    safely(rt, () => {
+      rt.store.closeEvents(MINUTE, now(rt));
+      rt.store.pruneEvents(new Date(rt.clock().getTime() - KEPT_MS).toISOString());
+    });
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     h.failures++;
@@ -90,12 +92,10 @@ export async function tick(rt: Runtime): Promise<void> {
 
 /** After the push, and never in its way: the database may be what is broken. */
 function minuteHangs(rt: Runtime, error: string): void {
-  try {
+  safely(rt, () => {
     const unsettled = rt.store.getState(CONVERTING) ? ". Eine Umwandlung ist noch ungeklärt" : "";
     event(rt, { kind: "minute", subject: "print-bridge", text: `Seit ${HANGS_AFTER} Minuten klappt nichts: ${error}${unsettled}`, openKey: MINUTE });
-  } catch (e) {
-    rt.log.warn({ error: e instanceof Error ? e.message : String(e) }, "print-bridge: the log could not be written");
-  }
+  });
 }
 
 const now = (rt: Runtime) => rt.clock().toISOString();
@@ -119,7 +119,7 @@ async function minute(rt: Runtime): Promise<void> {
   };
   await checkLostConversion(rt);
   const approved = await approvedQuotes(rt);
-  letGo(rt, approved);
+  safely(rt, () => letGo(rt, approved));
   await each(approved, (q) => makeDraft(rt, q));
   const prints = await recentPrints(rt);
   if (!rt.store.getState(SINCE)) {
@@ -152,7 +152,7 @@ async function checkLostConversion(rt: Runtime): Promise<void> {
 /** A held-up quote that is approved no more (converted by hand, deleted) hangs no more. */
 function letGo(rt: Runtime, approved: Quote[]): void {
   const keys = new Set(approved.map((q) => heldUp(q.id)));
-  for (const e of rt.store.openEvents()) if (e.kind === "held_up" && !keys.has(e.open_key!)) rt.store.closeEvents(e.open_key!, now(rt));
+  for (const key of rt.store.standingKeys("held_up")) if (!keys.has(key)) rt.store.closeEvents(key, now(rt));
 }
 
 const heldUp = (quoteId: string) => `held_up:${quoteId}`;
@@ -164,13 +164,15 @@ const toldHeldUp = new WeakMap<object, Set<string>>();
 async function makeDraft(rt: Runtime, quote: Quote): Promise<void> {
   const stopped = rt.store.getState(NOT_A_DRAFT);
   if (stopped && (await isOpen(rt, stopped))) {
-    event(rt, {
-      kind: "held_up",
-      subject: quote.number,
-      text: "Umwandlung angehalten: eine frühere Umwandlung war kein Entwurf",
-      openKey: heldUp(quote.id),
-      todo: "Geht von selbst weiter, wenn jene Rechnung bezahlt, storniert oder gelöscht ist.",
-    });
+    safely(rt, () =>
+      event(rt, {
+        kind: "held_up",
+        subject: quote.number,
+        text: "Umwandlung angehalten: eine frühere Umwandlung war kein Entwurf",
+        openKey: heldUp(quote.id),
+        todo: "Geht von selbst weiter, wenn jene Rechnung bezahlt, storniert oder gelöscht ist.",
+      }),
+    );
     const told = toldHeldUp.get(rt.store) ?? new Set<string>();
     toldHeldUp.set(rt.store, told);
     if (told.has(quote.id)) return;

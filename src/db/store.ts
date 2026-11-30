@@ -27,7 +27,12 @@ export type Store = {
   openEvents(): EventRow[];
   /** The newest events, newest first. */
   recentEvents(limit: number): EventRow[];
-  /** Deletes the events from before, never one that hangs. */
+  /** The keys of this kind the bridge hasn't closed: those that hang, and those Marcel marked done. */
+  standingKeys(kind: EventKind): string[];
+  /**
+   * Deletes what is older: a plain event by its time, one that hung by when it was closed. Never one that hangs, nor one Marcel marked done
+   * whose cause can come back (it would hang again); a print's can't.
+   */
   pruneEvents(before: string): void;
   getState(key: string): string | undefined;
   setState(key: string, value: string): void;
@@ -96,9 +101,21 @@ export function openStore(dataDir: string): Store {
       void run(
         q
           .deleteFrom("events")
-          .where("at", "<", before)
-          .where((eb) => eb.or([eb("open_key", "is", null), eb("closed_at", "is not", null)])),
+          .where((eb) =>
+            eb.or([
+              eb("open_key", "is", null).and("at", "<", before),
+              eb("closed_at", "<", before).and(eb.or([eb("closed_by", "=", "bridge"), eb("open_key", "like", "print:%")])),
+            ]),
+          ),
       ),
+    standingKeys: (kind) =>
+      all(
+        q
+          .selectFrom("events")
+          .select("open_key")
+          .where("kind", "=", kind)
+          .where((eb) => eb.or([eb("closed_by", "is", null), eb("closed_by", "=", "marcel")])),
+      ).flatMap((e) => e.open_key ?? []),
     getState: (key) => first(q.selectFrom("bridge_state").select("value").where("key", "=", key))?.value,
     setState: (key, value) =>
       void run(

@@ -253,3 +253,59 @@ describe("the log of the camera", () => {
     expect(rt.store.openEvents()).toHaveLength(1);
   });
 });
+
+describe("the log of a dead camera", () => {
+  const minutes = async (n: number) => {
+    for (let i = 0; i <= n; i++) {
+      await liveRound(rt, live);
+      now += 60_000;
+    }
+  };
+  const dead = () => (camera = () => new Response("no", { status: 500 }));
+  const back = () => (camera = () => new Response(JPEG));
+
+  it("has the second outage although the push that it was back failed", async () => {
+    const answer = rt.fetch;
+    dead();
+    await minutes(12);
+    rt.fetch = (async (u: string, i?: RequestInit) =>
+      u.startsWith("https://ntfy.test/") ? new Response(null, { status: 500 }) : answer(u, i)) as typeof fetch;
+    back();
+    await minutes(2);
+    dead();
+    await minutes(12);
+    expect(rt.store.openEvents().map((e) => e.kind)).toEqual(["camera"]);
+  });
+
+  it("has the next print's outage although this one was marked done and no picture came", async () => {
+    dead();
+    await minutes(12);
+    rt.store.markEvent(rt.store.openEvents()[0]!.id, true, rt.clock().toISOString());
+    printer = { ...printer, state: "FINISH" };
+    await minutes(1);
+    printer = { ...printer, state: "RUNNING" };
+    await minutes(12);
+    expect(rt.store.openEvents().map((e) => e.kind)).toEqual(["camera"]);
+  });
+
+  it("stays open when its print ends and nobody marked it done", async () => {
+    dead();
+    await minutes(12);
+    printer = { ...printer, state: "FINISH" };
+    await minutes(1);
+    expect(rt.store.openEvents()).toHaveLength(1);
+  });
+
+  it("is written later when it could not be written at first", async () => {
+    const add = rt.store.addEvent;
+    rt.store.addEvent = () => {
+      throw new Error("locked");
+    };
+    dead();
+    await minutes(12);
+    rt.store.addEvent = add;
+    await minutes(1);
+    expect(rt.store.openEvents()).toHaveLength(1);
+    expect(pushes()).toHaveLength(1);
+  });
+});

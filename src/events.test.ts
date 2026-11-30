@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Runtime } from "./runtime.ts";
 import { testRuntime } from "./testing/runtime.ts";
 import { fakeServices, type Printer } from "./testing/services.ts";
-import { tick } from "./tracker.ts";
+import { lastOk, tick } from "./tracker.ts";
 
 const opened: Runtime[] = [];
 afterEach(() => {
@@ -318,4 +318,49 @@ it("forgets an event after 90 days with a good minute, but not one that hangs", 
   rt.store.addEvent({ kind: "draft", subject: "89", text: "" }, at(89));
   await tick(rt);
   expect(rt.store.recentEvents(9).map((e) => e.subject)).toEqual(["89", "open"]);
+});
+
+describe("a held-up quote marked done", () => {
+  it("hangs again when it was deleted and comes back", async () => {
+    const { rt, svc } = setup();
+    svc.conversion.status = "2";
+    svc.quote(AN);
+    await tick(rt);
+    const b = svc.quote(AN2);
+    await tick(rt);
+    const held = () => rt.store.openEvents().filter((e) => e.kind === "held_up");
+    rt.store.markEvent(held()[0]!.id, true, "2026-11-21T09:00:00.000Z");
+    b.is_deleted = true;
+    await tick(rt);
+    b.is_deleted = false;
+    await tick(rt);
+    expect(held()).toHaveLength(1);
+  });
+});
+
+describe("a log that can't be written", () => {
+  const broken = () => {
+    throw new Error("disk full");
+  };
+
+  it("stops neither the prints nor the push of a held-up quote", async () => {
+    const { rt, svc, inv, print } = await job();
+    svc.conversion.status = "2";
+    svc.quote(AN2);
+    await tick(rt);
+    svc.quote("3D-AN-2026-0012");
+    const add = rt.store.addEvent;
+    rt.store.addEvent = (e, at) => (e.kind === "held_up" ? broken() : add(e, at));
+    await print(running(`${AN} Vase`));
+    expect(inv.custom_value2).toBe("im Druck");
+    expect(svc.pushes.map((p) => p.title)).toContain("Umwandlung angehalten: 3D-AN-2026-0012");
+  });
+
+  it.each(["pruneEvents", "closeEvents", "openEvents", "standingKeys"] as const)("leaves a good minute good (%s)", async (what) => {
+    const { rt, svc } = setup();
+    Object.assign(rt.store, { [what]: broken });
+    for (let i = 0; i < 31; i++) await tick(rt);
+    expect(lastOk(rt)).toBe("2026-11-21T09:00:00.000Z");
+    expect(svc.pushes).toEqual([]);
+  });
 });
