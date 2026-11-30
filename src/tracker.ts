@@ -25,6 +25,7 @@ import {
   type Invoice,
   type Quote,
 } from "./invoiceninja.ts";
+import { BY_HAND, event } from "./events.ts";
 import type { PrintRow } from "./db/store.ts";
 import { push } from "./push.ts";
 import type { Runtime } from "./runtime.ts";
@@ -163,7 +164,10 @@ async function converted(rt: Runtime, quote: Quote, invoice: Invoice): Promise<v
     });
     return;
   }
-  rt.store.setState(CONVERTING, "");
+  rt.store.transaction(() => {
+    rt.store.setState(CONVERTING, "");
+    event(rt, { kind: "draft", subject: invoice.number, text: `Entwurf angelegt aus ${quote.number}, wartet` });
+  });
   rt.log.info({ quote: quote.number, invoice: invoice.number }, "print-bridge: quote approved, its draft waits for its print");
   await push(rt, {
     title: `Auftrag: ${invoice.number}`,
@@ -202,7 +206,17 @@ async function follow(rt: Runtime, p: Print): Promise<void> {
 
 /** Quote or draft was deleted after the print began. Not "done": a restored one must not count this print as a part (ADR 0003). */
 async function jobDeleted(rt: Runtime, row: PrintRow, invoice: Invoice): Promise<void> {
-  rt.store.updatePrint(row.start, { state: "unmatched" }, now(rt));
+  rt.store.transaction(() => {
+    rt.store.updatePrint(row.start, { state: "unmatched" }, now(rt));
+    event(rt, {
+      kind: "deleted",
+      print: row.start,
+      subject: invoice.number,
+      text: "Druck beendet, aber Angebot oder Entwurf ist gelöscht",
+      openKey: `print:${row.start}`,
+      todo: "Nichts eingetragen: von Hand prüfen.",
+    });
+  });
   rt.log.warn({ invoice: invoice.number }, "print-bridge: a print ended whose quote or draft is deleted");
   await push(rt, {
     title: `Auftrag gelöscht: ${invoice.number}`,
@@ -210,13 +224,17 @@ async function jobDeleted(rt: Runtime, row: PrintRow, invoice: Invoice): Promise
   });
 }
 
-const record = (rt: Runtime, p: Print): PrintRow => {
-  rt.store.insertPrint({ start: p.id, task: p.name, quote_id: null, quote_number: null, part: null, parts: null, state: "unmatched" }, now(rt));
+/** A print of no job, and what the log says about it: whether it hangs. */
+const record = (rt: Runtime, p: Print, kind: "unmatched" | "private", text: string, hangs: boolean): PrintRow => {
+  rt.store.transaction(() => {
+    rt.store.insertPrint({ start: p.id, task: p.name, quote_id: null, quote_number: null, part: null, parts: null, state: "unmatched" }, now(rt));
+    event(rt, { kind, print: p.id, subject: p.name, text, ...(hangs ? { openKey: `print:${p.id}`, todo: BY_HAND } : {}) });
+  });
   return rt.store.print(p.id)!;
 };
 
 async function unmatched(rt: Runtime, p: Print, why: string): Promise<PrintRow> {
-  const row = record(rt, p);
+  const row = record(rt, p, "unmatched", why, true);
   rt.log.warn({ print: p.id }, "print-bridge: a print that fits no job");
   await push(rt, { title: "Druck ohne Auftrag", message: `${why}; nichts eingetragen.` });
   return row;
@@ -225,12 +243,13 @@ async function unmatched(rt: Runtime, p: Print, why: string): Promise<PrintRow> 
 /** A print without a number is private (ADR 0002): recorded, attached to nothing; while drafts wait, one push without sound. */
 async function privatePrint(rt: Runtime, p: Print): Promise<PrintRow> {
   const waiting = await waitingDrafts(rt);
-  const row = record(rt, p);
+  const numbers = waiting.map((i) => i.number).join(", ");
+  const row = record(rt, p, "private", `Privat: keine Nummer${numbers ? `, es warteten ${numbers}` : ""}`, waiting.length > 0);
   rt.log.info({ print: p.id, waiting: waiting.length }, "print-bridge: a print without a number, taken as private");
   if (waiting.length > 0)
     await push(rt, {
       title: "Druck ohne Nummer",
-      message: `Es warten: ${waiting.map((i) => i.number).join(", ")}. Gehört er dazu, ihn in Invoice Ninja von Hand eintragen.`,
+      message: `Es warten: ${numbers}. Gehört er dazu, ihn in Invoice Ninja von Hand eintragen.`,
       priority: 2,
     });
   return row;
@@ -276,10 +295,14 @@ async function begin(rt: Runtime, p: Print): Promise<PrintRow | null> {
   if (!job?.invoiceId) return null;
   const invoice = await getInvoice(rt, job.invoiceId);
   if (invoice.deleted) return unmatched(rt, p, `Der Druck nennt ${job.number}, aber die Rechnung dazu ist gelöscht`);
-  rt.store.insertPrint(
-    { start: p.id, task: p.name, quote_id: job.id, quote_number: job.number, part: parts?.part ?? null, parts: parts?.parts ?? null, state: "running" },
-    now(rt),
-  );
+  const [quoteId, quoteNumber] = [job.id, job.number];
+  rt.store.transaction(() => {
+    rt.store.insertPrint(
+      { start: p.id, task: p.name, quote_id: quoteId, quote_number: quoteNumber, part: parts?.part ?? null, parts: parts?.parts ?? null, state: "running" },
+      now(rt),
+    );
+    event(rt, { kind: "started", print: p.id, subject: invoice.number, text: `Druck gestartet${parts ? ` (Teil ${parts.part}/${parts.parts})` : ""}` });
+  });
   rt.log.info({ quote: job.number, invoice: invoice.number }, "print-bridge: a print started");
   if (!printed(invoice)) await setDruckstatus(rt, invoice.id, "im Druck");
   return rt.store.print(p.id)!;
@@ -304,13 +327,28 @@ async function finish(rt: Runtime, row: PrintRow, p: Print, invoice: Invoice): P
   const took = duration(p);
   const what = [took, p.grams !== null ? `${de(p.grams)} g` : null].filter(Boolean).join(", ");
   const did = `Gedruckt${what ? ` (${what})` : ""}.`;
-  const done = async (title: string, message: string): Promise<void> => {
-    rt.store.updatePrint(row.start, { state: "done" }, now(rt));
+  const done = async (kind: "part" | "done" | "reprint", text: string, title: string, message: string): Promise<void> => {
+    rt.store.transaction(() => {
+      rt.store.updatePrint(row.start, { state: "done" }, now(rt));
+      event(rt, { kind, print: row.start, subject: invoice.number, text: what ? `${text}: ${what}` : text });
+    });
     await push(rt, { title: `${title}: ${invoice.number}`, message });
   };
-  const nothingChanges = () => done("Nachdruck", `${did} An der Rechnung ändert sich nichts: gedruckt ist sie schon, oder sie ist kein Entwurf mehr.`);
+  const nothingChanges = () =>
+    done(
+      "reprint",
+      "Nachdruck, an der Rechnung ändert sich nichts",
+      "Nachdruck",
+      `${did} An der Rechnung ändert sich nichts: gedruckt ist sie schon, oder sie ist kein Entwurf mehr.`,
+    );
   // Only a print attached by a version from before ADR 0002, which still guessed the only waiting quote.
-  if (row.assumed) return done("Gedruckt, bitte prüfen", `${did} Der Druck hatte keine Nummer: gehört er dazu, ihn am Entwurf von Hand eintragen.`);
+  if (row.assumed)
+    return done(
+      "done",
+      "Gedruckt, bitte prüfen",
+      "Gedruckt, bitte prüfen",
+      `${did} Der Druck hatte keine Nummer: gehört er dazu, ihn am Entwurf von Hand eintragen.`,
+    );
   // note_written: it is this print's own "fertig", written by a try whose answer was lost.
   if (!isDraft(invoice) || (printed(invoice) && !row.note_written)) return nothingChanges();
   if (!row.note_written) {
@@ -326,11 +364,11 @@ async function finish(rt: Runtime, row: PrintRow, p: Print, invoice: Invoice): P
   }
   if (row.parts && !lastPart(rt, row)) {
     await setDruckstatus(rt, invoice.id, "im Druck");
-    return done(`Teil ${row.part}/${row.parts} fertig`, did);
+    return done("part", `Teil ${row.part}/${row.parts} fertig`, `Teil ${row.part}/${row.parts} fertig`, did);
   }
   if (!(await setDruckstatus(rt, invoice.id, "fertig"))) return nothingChanges();
   rt.log.info({ invoice: invoice.number }, "print-bridge: printed");
-  return done("Fertig", `${did} Der Rechnungsentwurf ist bereit: prüfen und senden.`);
+  return done("done", "Druck fertig, Entwurf bereit zum Prüfen", "Fertig", `${did} Der Rechnungsentwurf ist bereit: prüfen und senden.`);
 }
 
 /** Whether this part completes the job: every part 1..parts done, this one included, each counted once (ADR 0008). */
@@ -342,10 +380,14 @@ function lastPart(rt: Runtime, row: PrintRow): boolean {
 
 async function fail(rt: Runtime, row: PrintRow, invoice: Invoice): Promise<void> {
   const again = invoice.druckstatus === "im Druck" && !row.assumed && (await setDruckstatus(rt, invoice.id, "wartet"));
-  rt.store.updatePrint(row.start, { state: "failed" }, now(rt));
+  const then = again ? "der Auftrag wartet wieder auf seinen Druck" : "am Rechnungsentwurf ändert sich nichts";
+  rt.store.transaction(() => {
+    rt.store.updatePrint(row.start, { state: "failed" }, now(rt));
+    event(rt, { kind: "failed", print: row.start, subject: invoice.number, text: `Druck abgebrochen; ${then}` });
+  });
   rt.log.warn({ invoice: invoice.number }, "print-bridge: a print failed");
   await push(rt, {
     title: `Druck fehlgeschlagen: ${invoice.number}`,
-    message: `Der Druck zu ${invoice.number} ist abgebrochen; ${again ? "der Auftrag wartet wieder auf seinen Druck" : "am Rechnungsentwurf ändert sich nichts"}.`,
+    message: `Der Druck zu ${invoice.number} ist abgebrochen; ${then}.`,
   });
 }
