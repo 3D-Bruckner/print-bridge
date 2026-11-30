@@ -48,7 +48,7 @@ A print finds its job by the quote's or the invoice's number in its name (`3D-AN
 
 ## Deploying
 
-The compose file is `print-bridge/` in the business stacks, and its settings come from the business's Ansible vault. `.env.example` lists every setting. Keep `print-bridge.sqlite`: it records which prints are handled, and without it old prints could create duplicate quote lines or invoice drafts. Never run two bridges at once.
+The compose file is `print-bridge/` in the business stacks, and its settings come from the business's Ansible vault. `.env.example` lists every setting. Keep `print-bridge.sqlite`: it records which print belongs to which job and how far it got. Without it the next start acts on no print it finds, so prints of open jobs need a look by hand. Never run two bridges at once.
 
 The decisions are in [`docs/adr/`](docs/adr/).
 
