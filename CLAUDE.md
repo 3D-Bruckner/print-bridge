@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 print-bridge: the one service between Bambuddy and everything else of 3dbruckner.de (orders in `src/tracker.ts`, live picture
-in `src/live.ts`, colours and costs in `src/inventory.ts`, measured values for the planner in `src/planner.ts`, HTTP in `src/server.ts`). A plain Node/TypeScript service, no framework. Follows Marceltov/engineering-conventions; the rules here win. Decisions:
+in `src/live.ts`, colours and costs in `src/inventory.ts`, measured values for the planner in `src/planner.ts`, HTTP in `src/server.ts`, the signed-in page in `src/page.ts`). A plain Node/TypeScript service, no framework. Follows Marceltov/engineering-conventions; the rules here win. Decisions:
 `docs/adr/` (specs and plans are not committed).
 
 ## Commands
@@ -12,7 +12,7 @@ package.json's version, merge, tag `vX.Y.Z`.
 
 ## Rules
 
-- Purchase costs are served by `/costs` alone. A job's name, a brand, a weight, a price or a note is never in a public answer.
+- Purchase costs are served by `/costs` alone. A job's name, a brand, a weight, a price or a note is never in a public answer; the page (`/control`) is for someone signed in.
 - The camera token is never logged. Never run two bridges at once.
 - Never starts a print or sends anything to a customer; Invoice Ninja only gets Druckstatus, a notes line and its own conversion into
   a draft.

@@ -200,7 +200,7 @@ async function watchCamera(rt: Runtime, live: Live, publicOk: boolean | null, no
     live.failingSince = null;
     live.alerted = false;
     live.lastProbe = null;
-    if (live.printer?.connected === true) safely(rt, () => forgetMarkedCamera(rt));
+    if (live.printer?.connected === true && ENDED.has(String(live.printer.state))) safely(rt, () => forgetMarkedCamera(rt));
     return;
   }
   let ok = publicOk;
