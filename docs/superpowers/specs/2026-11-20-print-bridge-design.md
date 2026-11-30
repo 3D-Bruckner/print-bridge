@@ -21,12 +21,14 @@ Every minute, from the homelab (it only connects out):
 
 ## Decisions
 
-- **P1 H1a, read only:** the A1 stays in cloud mode (MakerWorld and Bambu Handy keep working); prints are started from Bambu Studio
-  or Handy as before. The bridge queues nothing.
+- **P1 H1b, LAN-only, the bridge still read only** (changed 2026-11-21 on Marcel's word, from H1a, cloud mode; homelab ADR-0258):
+  the A1 runs in LAN-only mode with Developer Mode, so Bambu Handy and cloud printing end. Bambuddy is the printer's
+  control and filament tracking; prints are started from Bambuddy or sent from Bambu Studio over LAN. The bridge still queues and
+  starts nothing.
 - **P2 Bambuddy is the printer's source** (changed 2026-11-21 on Marcel's word, from Home Assistant's `bambu_lab`): Bambuddy (homelab
   CT 125) watches the A1 over the LAN and archives every print with its name, status, start, end, real time and grams; the bridge reads
   `GET /api/v1/archives/` with an API key that may only read. Each archive entry has its own id, which is the print's key. No Home
-  Assistant token; Spoolman gets the filament used from Bambuddy.
+  Assistant token; Bambuddy tracks the filament itself (no Spoolman).
 - **P3 No orders service:** Invoice Ninja is the job list (an approved quote with Druckstatus `wartet`); the bridge talks to it with a
   token of an Invoice Ninja user allowed only quotes and invoices (the order-flow spec's accepted risk).
 - **P4 A print finds its quote by number in its name**, only an approved one (or a converted one, as a reprint). A print
@@ -44,7 +46,7 @@ Every minute, from the homelab (it only connects out):
 - **P5 The first start doesn't act on what it finds:** the print the A1 reports at that moment is recorded as seen, so an old finished
   print never converts a quote.
 - **P6 German in Invoice Ninja and the pushes** (Marcel's business language there); code and logs English.
-- **P7 Runs on CT 125 (workshop)** next to Bambuddy and Spoolman, as a homelab stack; image `ghcr.io/3d-bruckner/print-bridge`.
+- **P7 Runs on CT 125 (workshop)** next to Bambuddy, as a homelab stack; image `ghcr.io/3d-bruckner/print-bridge`.
 - **P8 Without its tokens it waits:** it starts, answers `/health` and logs that it isn't configured, so it can be deployed before
   the Bambuddy key and the Invoice Ninja token exist.
 

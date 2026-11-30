@@ -19,7 +19,7 @@ ships. Nothing reaches Invoice Ninja before he accepts, nothing is sent to a cus
 | Client, quote, approval, invoice, payment, print state | Invoice Ninja, gewerbe-1 | the one source of truth for an order, with its UI and app |
 | The handover: `invoiceninja-bridge` | gewerbe-1, next to noticebox | generic and open source (noticebox org): an accepted submission becomes client, draft quote and documents in Invoice Ninja, by a per-form field mapping |
 
-| Print queue, filament | Bambuddy, Spoolman (homelab) | they talk to the A1 on the home network |
+| Print queue, filament | Bambuddy (homelab) | it talks to the A1 on the home network |
 | print-bridge | homelab | every 5 min asks Invoice Ninja for approved quotes with Druckstatus `wartet`, queues them in Bambuddy, writes progress and results back; only connects out, nothing at home is reachable from outside |
 | The portfolio | upload, products-1 | unchanged; no part in the order flow |
 
@@ -99,9 +99,9 @@ sequenceDiagram
 - **Accepted risk:** a broken-into homelab could read and change quotes (customers' names and addresses included). Accepted
   2026-11-20 for one printer and this volume, against running a gateway service to narrow it.
 - **Live since 2026-11-21:** print-bridge (this repository, design P1–P10 in
-  [`2026-11-20-print-bridge-design.md`](2026-11-20-print-bridge-design.md)) on homelab CT 125 `workshop`, next to Bambuddy and
-  Spoolman (homelab ADR-0249). H1 decided as **H1a, read only** (the A1 stays in cloud mode; prints are started from Bambu Studio
-  or Handy). It reads **Bambuddy's print archive** (status, task name, grams, start, end) with a read-only API key; the first
+  [`2026-11-20-print-bridge-design.md`](2026-11-20-print-bridge-design.md)) on homelab CT 125 `workshop`, next to Bambuddy
+  (homelab ADR-0249). H1 changed on 2026-11-21 to **H1b, LAN-only** (Developer Mode, no Handy or
+  cloud printing; prints are started from Bambuddy or sent from Bambu Studio over LAN); the bridge stays read only. It reads **Bambuddy's print archive** (status, task name, grams, start, end) with a read-only API key; the first
   version read Home Assistant's bambu_lab, replaced on Marcel's word. A print finds its quote by the quote's number in its name
   (`3D-2026-0010 Vase`, parts as `(2/3)`), else it is private (ADR 0001). Invoice Ninja's custom field `invoice2`
   is "Druckstatus" (dropdown, set 2026-11-20).
@@ -133,7 +133,6 @@ sequenceDiagram
    text and the files; its docs site; deployed next to noticebox and tested with one real request.
 3. **Invoice Ninja:** the custom field Druckstatus (`wartet`, `im Druck`, `fertig`, `verschickt`) on quotes and invoices, and the
    `print-bridge` user with its permissions and token (1Password, homelab vault).
-4. **Homelab:** Bambuddy and Spoolman once Marcel has decided the A1's mode (H1 in homelab's 3D-workshop spec: cloud read-only, or
-   LAN-only with Developer Mode); then the print-bridge against Invoice Ninja. In cloud mode it can only report prints, not queue
-   them.
+4. **Homelab:** Bambuddy, with the A1 in LAN-only mode with Developer Mode (H1b, see above); then the print-bridge against Invoice
+   Ninja. The bridge reports prints and does not queue them.
 5. **The form (site):** what is still needed (D4 later).
