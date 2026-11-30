@@ -89,7 +89,7 @@ describe("the page", () => {
     const a = ask("GET", "/control");
     const style = String(a.body).match(/<style>(.*?)<\/style>/s)![1]!;
     const hash = createHash("sha256").update(style).digest("base64");
-    expect(a.headers["Content-Security-Policy"]).toBe(`default-src 'none'; style-src 'sha256-${hash}'; base-uri 'none'; frame-ancestors 'none'`);
+    expect(a.headers["Content-Security-Policy"]).toBe(`default-src 'none'; style-src 'sha256-${hash}'; img-src data:; base-uri 'none'; frame-ancestors 'none'`);
     expect(String(a.body)).not.toContain(" style=");
     expect(a.headers["Cache-Control"]).toBe("no-store");
   });
@@ -218,4 +218,12 @@ describe("what hangs", () => {
       vi.restoreAllMocks();
     }
   });
+});
+
+it("brings its tab icon along, a PNG, and no other image", () => {
+  const icon = html().match(/<link rel="icon" type="image\/png" href="data:image\/png;base64,([A-Za-z0-9+/=]+)">/);
+  const png = Buffer.from(icon![1]!, "base64");
+  expect(png.subarray(1, 4).toString()).toBe("PNG");
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([64, 64]);
+  expect(html().match(/data:|<img/g)).toHaveLength(1);
 });

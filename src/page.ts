@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { EventRow } from "./db/store.ts";
 import type { EventKind } from "./db/schema.ts";
+import { ICON } from "./icon.ts";
 import type { Runtime } from "./runtime.ts";
 
 const NEWEST = 50;
@@ -20,8 +21,8 @@ button{font:inherit;min-height:44px;padding:.4rem 1rem;margin-top:.5rem;border-r
 #switch button{width:100%}#log li{display:grid;grid-template-columns:4.5rem 1fr;gap:0 .75rem}time{font-variant-numeric:tabular-nums}
 `;
 
-/** Nothing is loaded and nothing runs but the one style, and no page may frame it. */
-export const PAGE_CSP = `default-src 'none'; style-src 'sha256-${createHash("sha256").update(STYLE).digest("base64")}'; base-uri 'none'; frame-ancestors 'none'`;
+/** Nothing is loaded and nothing runs but the one style and the icon in the page itself, and no page may frame it. */
+export const PAGE_CSP = `default-src 'none'; style-src 'sha256-${createHash("sha256").update(STYLE).digest("base64")}'; img-src data:; base-uri 'none'; frame-ancestors 'none'`;
 
 const TITLES: Partial<Record<EventKind, string>> = {
   unmatched: "Druck ohne Auftrag",
@@ -118,7 +119,7 @@ export function controlPage(rt: Runtime, hidden: boolean): string {
   const [before, after] = aroundSwitch(rt, when);
   return (
     `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
-    `<title>print-bridge</title><style>${STYLE}</style></head><body><main>` +
+    `<title>print-bridge</title><link rel="icon" type="image/png" href="${ICON}"><style>${STYLE}</style></head><body><main>` +
     `<header><h1>print-bridge</h1><small>Geladen um ${when(now.toISOString())}</small></header>` +
     `${before}${hideSwitch(hidden)}${after}</main></body></html>`
   );
