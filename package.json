@@ -19,8 +19,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "better-sqlite3": "13.0.3",
-    "kysely": "0.29.8",
+    "better-sqlite3": "13.2.0",
+    "kysely": "0.29.9",
     "pino": "10.4.0",
     "zod": "4.6.7"
   },
