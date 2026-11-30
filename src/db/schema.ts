@@ -16,7 +16,40 @@ export interface PrintsTable {
   updated_at: string;
 }
 
+export type EventKind =
+  | "draft"
+  | "started"
+  | "part"
+  | "done"
+  | "reprint"
+  | "failed"
+  | "private"
+  | "unmatched"
+  | "deleted"
+  | "not_a_draft"
+  | "held_up"
+  | "minute"
+  | "camera"
+  | "camera_back";
+
+export interface EventsTable {
+  id: Generated<number>;
+  at: string;
+  kind: EventKind;
+  /** Bambuddy's id of the print it is about. */
+  print: string | null;
+  subject: string;
+  text: string;
+  /** What Marcel does about it. */
+  todo: string | null;
+  /** Set when it hangs until closed: what it is about. */
+  open_key: string | null;
+  closed_at: string | null;
+  closed_by: "bridge" | "marcel" | null;
+}
+
 export interface DB {
+  events: EventsTable;
   prints: PrintsTable;
   bridge_state: { key: string; value: string };
 }

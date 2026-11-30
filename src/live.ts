@@ -7,6 +7,7 @@
 // print without a camera picture for 10 minutes sends one push, also for a hidden print, whose probe picture is discarded.
 //
 // Bambuddy's snapshot route only takes a token in its URL. The token is asked for with the API key, lasts 60 minutes and is never logged.
+import { event, safely } from "./events.ts";
 import { push } from "./push.ts";
 import type { Runtime } from "./runtime.ts";
 import { call, ServiceError } from "./serviceerror.ts";
@@ -21,6 +22,7 @@ const CAMERA_PROBE_EVERY_MS = 60_000;
 const CAMERA_DEAD = "Der Druck läuft, aber die Kamera liefert seit 10 Minuten kein Bild. Die Spaghetti-Erkennung ist blind.";
 const CAMERA_BACK = "Die Druckerkamera liefert wieder Bilder.";
 const HIDDEN = "live_hidden";
+const CAMERA = "camera";
 const PRINTING = new Set(["RUNNING", "PREPARE", "PAUSE"]);
 const REALLY_PRINTED = new Set(["RUNNING", "PAUSE"]); // PREPARE can fall back to IDLE on the way into a print
 const ENDED = new Set(["FINISH", "FAILED", "IDLE"]);
@@ -178,11 +180,27 @@ async function cameraPush(rt: Runtime, message: string): Promise<boolean> {
   return push(rt, { title: "3D-Drucker Kamera", message, priority: 3, tags: "camera", url: rt.config.cameraNtfyUrl ?? rt.config.ntfyUrl });
 }
 
+/** The print is over: a dead camera Marcel marked done may hang again in the next one. One nobody marked stays open. */
+function forgetMarkedCamera(rt: Runtime): void {
+  if (rt.store.standingKeys("camera").length > 0 && !rt.store.openEvents().some((e) => e.open_key === CAMERA))
+    rt.store.closeEvents(CAMERA, rt.clock().toISOString());
+}
+
+/** A good picture: the dead camera hangs no more. */
+function cameraWorks(rt: Runtime): void {
+  const hung = rt.store.openEvents().some((e) => e.open_key === CAMERA);
+  rt.store.transaction(() => {
+    rt.store.closeEvents(CAMERA, rt.clock().toISOString());
+    if (hung) event(rt, { kind: "camera_back", subject: "Kamera", text: CAMERA_BACK });
+  });
+}
+
 async function watchCamera(rt: Runtime, live: Live, publicOk: boolean | null, now: number): Promise<void> {
   if (!(live.printer?.connected === true && live.printer.state === "RUNNING")) {
     live.failingSince = null;
     live.alerted = false;
     live.lastProbe = null;
+    if (live.printer?.connected === true) safely(rt, () => forgetMarkedCamera(rt));
     return;
   }
   let ok = publicOk;
@@ -199,10 +217,14 @@ async function watchCamera(rt: Runtime, live: Live, publicOk: boolean | null, no
   if (ok) {
     live.failingSince = null;
     if (live.alerted && (await cameraPush(rt, CAMERA_BACK))) live.alerted = false;
+    safely(rt, () => cameraWorks(rt));
     return;
   }
   live.failingSince ??= now;
-  if (!live.alerted && now - live.failingSince >= CAMERA_DEAD_AFTER_MS) live.alerted = await cameraPush(rt, CAMERA_DEAD);
+  if (now - live.failingSince < CAMERA_DEAD_AFTER_MS) return;
+  if (!live.alerted) live.alerted = await cameraPush(rt, CAMERA_DEAD);
+  // Whether or not the push worked; the key keeps it to one.
+  safely(rt, () => event(rt, { kind: "camera", subject: "Kamera", text: CAMERA_DEAD, openKey: CAMERA }));
 }
 
 /** One round; true when Bambuddy's status was read. Any failure clears the picture and the next round goes on. */

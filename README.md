@@ -34,6 +34,8 @@ A print finds its job by the quote's or the invoice's number in its name (`3D-AN
 
 **Hide switch:** `/control`, one page with one button. It needs the control token, so it belongs behind a sign-in, with the proxy adding the token once someone is signed in. A dashboard of both sides is planned to grow from it (#13). A hidden print stays hidden through a restart and returns to public when it ends.
 
+**Log:** each decision and its reason is recorded in the database for 90 days; what needs Marcel stays open until it is solved. Nothing shows it yet (#13).
+
 **Inventory, every five minutes:** the public colours for the site's build, and the average purchase cost per kilogram for the portfolio's signed-in form. Both stay when Bambuddy is away.
 
 ## What it serves
