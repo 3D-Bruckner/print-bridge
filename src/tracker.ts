@@ -189,6 +189,8 @@ async function makeDraft(rt: Runtime, quote: Quote): Promise<void> {
     rt.store.transaction(() => {
       rt.store.setState(NOT_A_DRAFT, "");
       rt.store.closeEvents(notADraft(stopped), now(rt));
+      // Nothing is held up any more; a conversion refused after this has another reason.
+      for (const key of rt.store.standingKeys("held_up")) rt.store.closeEvents(key, now(rt));
     });
   rt.store.setState(CONVERTING, quote.id);
   await converted(rt, quote, await convert(rt, quote.id));
@@ -431,7 +433,9 @@ function lastPart(rt: Runtime, row: PrintRow): boolean {
 }
 
 async function fail(rt: Runtime, row: PrintRow, invoice: Invoice): Promise<void> {
-  const again = invoice.druckstatus === "im Druck" && !row.assumed && (await setDruckstatus(rt, invoice.id, "wartet"));
+  // "wartet" already: written by a try whose answer was lost, or it was never im Druck.
+  const waits = isDraft(invoice) && invoice.druckstatus === "wartet";
+  const again = !row.assumed && (waits || (invoice.druckstatus === "im Druck" && (await setDruckstatus(rt, invoice.id, "wartet"))));
   const then = again ? "der Auftrag wartet wieder auf seinen Druck" : "am Rechnungsentwurf ändert sich nichts";
   rt.store.transaction(() => {
     rt.store.updatePrint(row.start, { state: "failed" }, now(rt));

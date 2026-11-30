@@ -364,3 +364,55 @@ describe("a log that can't be written", () => {
     expect(svc.pushes).toEqual([]);
   });
 });
+
+describe("what the log says when Invoice Ninja misbehaves", () => {
+  it("says that a failed print's job waits again although the answer was lost", async () => {
+    const { rt, svc, inv, print } = await job();
+    await print(running(`${AN} Vase`));
+    svc.pushes.length = 0;
+    let lost = false;
+    svc.failWhen((c) => {
+      if (c.method !== "PUT" || !String(c.body).includes("wartet") || lost) return undefined;
+      lost = true;
+      Object.assign(inv, JSON.parse(String(c.body)));
+      return new Response(null, { status: 504 });
+    });
+    await print({ ...running(`${AN} Vase`), status: "failed" });
+    await tick(rt);
+    expect(lost).toBe(true);
+    expect(newest(rt)![3]).toBe("Druck abgebrochen; der Auftrag wartet wieder auf seinen Druck");
+    expect(svc.pushes.map((p) => p.message)).toEqual([`Der Druck zu ${inv.number} ist abgebrochen; der Auftrag wartet wieder auf seinen Druck.`]);
+  });
+
+  it("drops the held-up reason once the earlier invoice is settled, although the conversion is then refused", async () => {
+    const { rt, svc } = setup();
+    svc.conversion.status = "2";
+    const a = svc.quote(AN);
+    await tick(rt);
+    svc.conversion.status = "1";
+    const b = svc.quote(AN2);
+    await tick(rt);
+    expect(openKinds(rt)).toContain("held_up");
+    svc.invoices.get(a.invoice_id)!.status_id = "4";
+    svc.failWhen((c) => (c.method === "POST" && c.url.includes("/api/v1/quotes") ? new Response(null, { status: 422 }) : undefined));
+    await tick(rt);
+    expect(b.status_id).toBe("3");
+    expect(openKinds(rt)).toEqual([]);
+  });
+
+  it("makes the draft of an invoice without a number", async () => {
+    const { rt, svc } = setup();
+    const real = rt.fetch;
+    rt.fetch = (async (u: string, i?: RequestInit) => {
+      const r = await real(u, i);
+      if (!String(u).includes("/api/v1/invoices/")) return r;
+      const body = (await r.json()) as { data: Record<string, unknown> };
+      return Response.json({ data: { ...body.data, number: null } });
+    }) as typeof fetch;
+    svc.quote(AN);
+    await tick(rt);
+    await tick(rt);
+    expect(kinds(rt)).toEqual(["draft"]);
+    expect(rt.store.getState("converting")).toBe("");
+  });
+});
