@@ -1,10 +1,13 @@
 // The Store: every query the print-bridge makes. Domain code gets it as rt.store and never sees kysely or better-sqlite3.
 import type { Selectable } from "kysely";
 import { databaseAnswers, openDatabase } from "./connection.ts";
-import type { PrintsTable } from "./schema.ts";
+import type { EventKind, EventsTable, PrintsTable } from "./schema.ts";
 
 export type PrintRow = Selectable<PrintsTable>;
 export type PrintPatch = Partial<Omit<PrintRow, "start">>;
+
+export type EventRow = Selectable<EventsTable>;
+export type NewEvent = { kind: EventKind; print?: string; subject: string; text: string; todo?: string; openKey?: string };
 
 export type Store = {
   print(start: string): PrintRow | undefined;
@@ -14,6 +17,18 @@ export type Store = {
   partsDone(quoteId: string): number;
   /** Whether this part of the quote's print is done already. */
   partDone(quoteId: string, part: number): boolean;
+  /** Adds to the log; nothing when an event with its key hangs already, or Marcel marked it done and the bridge hasn't closed it since. */
+  addEvent(e: NewEvent, at: string): void;
+  /** What the key is about is over: the bridge closes its events, and the key may hang again. */
+  closeEvents(openKey: string, at: string): void;
+  /** Marcel's "Erledigt" and its undoing; false for an event that never hung or that the bridge closed. */
+  markEvent(id: number, done: boolean, at: string): boolean;
+  /** What hangs, oldest first. */
+  openEvents(): EventRow[];
+  /** The newest events, newest first. */
+  recentEvents(limit: number): EventRow[];
+  /** Deletes the events from before, never one that hangs. */
+  pruneEvents(before: string): void;
   getState(key: string): string | undefined;
   setState(key: string, value: string): void;
   transaction<T>(fn: () => T): T;
@@ -23,7 +38,7 @@ export type Store = {
 
 export function openStore(dataDir: string): Store {
   const { exec, raw } = openDatabase(dataDir);
-  const { q, first, run } = exec;
+  const { q, all, first, run } = exec;
   return {
     print: (start) => first(q.selectFrom("prints").selectAll().where("start", "=", start)),
     insertPrint: (row, at) => void run(q.insertInto("prints").values({ ...row, updated_at: at })),
@@ -44,6 +59,46 @@ export function openStore(dataDir: string): Store {
       )?.n ?? 0,
     partDone: (quoteId, part) =>
       first(q.selectFrom("prints").select("start").where("quote_id", "=", quoteId).where("part", "=", part).where("state", "=", "done")) !== undefined,
+    addEvent: (e, at) => {
+      const standing =
+        e.openKey !== undefined &&
+        first(
+          q
+            .selectFrom("events")
+            .select("id")
+            .where("open_key", "=", e.openKey)
+            .where((eb) => eb.or([eb("closed_at", "is", null), eb("closed_by", "=", "marcel")])),
+        );
+      if (standing) return;
+      const { openKey, ...rest } = e;
+      run(q.insertInto("events").values({ ...rest, at, open_key: openKey ?? null }));
+    },
+    closeEvents: (openKey, at) =>
+      void run(
+        q
+          .updateTable("events")
+          .set((eb) => ({ closed_at: eb.fn.coalesce("closed_at", eb.val(at)), closed_by: "bridge" as const }))
+          .where("open_key", "=", openKey)
+          .where((eb) => eb.or([eb("closed_by", "is", null), eb("closed_by", "=", "marcel")])),
+      ),
+    markEvent: (id, done, at) =>
+      run(
+        q
+          .updateTable("events")
+          .set(done ? { closed_at: at, closed_by: "marcel" } : { closed_at: null, closed_by: null })
+          .where("id", "=", id)
+          .where("open_key", "is not", null)
+          .where((eb) => eb.or([eb("closed_by", "is", null), eb("closed_by", "=", "marcel")])),
+      ) > 0,
+    openEvents: () => all(q.selectFrom("events").selectAll().where("open_key", "is not", null).where("closed_at", "is", null).orderBy("id")),
+    recentEvents: (limit) => all(q.selectFrom("events").selectAll().orderBy("id", "desc").limit(limit)),
+    pruneEvents: (before) =>
+      void run(
+        q
+          .deleteFrom("events")
+          .where("at", "<", before)
+          .where((eb) => eb.or([eb("open_key", "is", null), eb("closed_at", "is not", null)])),
+      ),
     getState: (key) => first(q.selectFrom("bridge_state").select("value").where("key", "=", key))?.value,
     setState: (key, value) =>
       void run(

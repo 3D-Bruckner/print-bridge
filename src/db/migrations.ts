@@ -25,4 +25,25 @@ export const MIGRATIONS: Migration[] = [
       create table bridge_state (key text primary key, value text not null);
     `,
   },
+  {
+    // The log: what the bridge decided. One with an open_key hangs until it is closed, by the bridge or by Marcel ("Erledigt"); it is
+    // open while closed_at is null. Ids are never used twice, so a page that is out of date can't mark another event.
+    name: "events",
+    sql: `
+      create table events (
+        id integer primary key autoincrement,
+        at text not null,
+        kind text not null,
+        print text,
+        subject text not null,
+        text text not null,
+        todo text,
+        open_key text,
+        closed_at text,
+        closed_by text check (closed_by in ('bridge', 'marcel'))
+      );
+      create index events_at on events (at);
+      create index events_open_key on events (open_key);
+    `,
+  },
 ];
