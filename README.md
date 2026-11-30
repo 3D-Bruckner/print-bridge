@@ -50,6 +50,6 @@ A print finds its quote by the quote's number in its name (`3D-2026-0010 Vase`, 
 
 The compose file is `print-bridge/` in the business stacks, and its settings come from the business's Ansible vault. `.env.example` lists every setting. Keep `print-bridge.sqlite`: it records which prints are handled, and without it old prints could create duplicate quote lines or invoice drafts. Never run two bridges at once.
 
-The design of the order flow: [`docs/superpowers/specs/2026-11-20-print-bridge-design.md`](docs/superpowers/specs/2026-11-20-print-bridge-design.md).
+The decisions are in [`docs/adr/`](docs/adr/).
 
 AGPL-3.0-only.

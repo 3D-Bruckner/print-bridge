@@ -8,7 +8,7 @@ decision-makers: Marcel Bruckner
 
 ## Context and Problem Statement
 
-Marcel prints for himself on the printer that prints the orders. A print without a quote number was pushed loudly, and on 2026-11-24 a run of these buried a real order request on the same ntfy topic for three days. While exactly one quote waited, such a print was attached to that customer's quote (design P4). What is a print without a number (#17)?
+Marcel prints for himself on the printer that prints the orders. A print without a quote number was pushed loudly, and on 2026-11-24 a run of these buried a real order request on the same ntfy topic for three days. While exactly one quote waited, such a print was attached to that customer's quote. What is a print without a number (#17)?
 
 ## Decision Drivers
 
@@ -24,7 +24,7 @@ Marcel prints for himself on the printer that prints the orders. A print without
 
 ## Decision Outcome
 
-A print without a quote number is private: it is recorded as unmatched and attached to nothing. While quotes wait, one push without sound (priority 2) names them; while none waits, there is only a log line. A wrong number, a quote that isn't approved or is deleted, and a wrong part suffix stay loud, because there the mistake is certain. Print and order pushes stay on one topic on purpose. This replaces the second half of P4.
+A print without a quote number is private: it is recorded as unmatched and attached to nothing. While quotes wait, one push without sound (priority 2) names them; while none waits, there is only a log line. A wrong number, a quote that isn't approved or is deleted, and a wrong part suffix stay loud, because there the mistake is certain. Print and order pushes stay on one topic on purpose.
 
 ### Consequences
 

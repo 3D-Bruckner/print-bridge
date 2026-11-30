@@ -1,8 +1,8 @@
 # CLAUDE.md
 
 print-bridge: the one service between Bambuddy and everything else of 3dbruckner.de (orders in `src/tracker.ts`, live picture
-in `src/live.ts`, colours and costs in `src/inventory.ts`, measured values for the planner in `src/planner.ts`, HTTP in `src/server.ts`). A plain Node/TypeScript service, no framework. Follows Marceltov/engineering-conventions; the rules here win. Design:
-`docs/superpowers/specs/2026-11-20-print-bridge-design.md` (decisions P1–P8).
+in `src/live.ts`, colours and costs in `src/inventory.ts`, measured values for the planner in `src/planner.ts`, HTTP in `src/server.ts`). A plain Node/TypeScript service, no framework. Follows Marceltov/engineering-conventions; the rules here win. Decisions:
+`docs/adr/` (specs and plans are not committed).
 
 ## Commands
 
@@ -16,8 +16,9 @@ package.json's version, merge, tag `vX.Y.Z`.
 - The camera token is never logged. Never run two bridges at once.
 - Never starts a print or sends anything to a customer; Invoice Ninja only gets Druckstatus, a notes line and its own conversion into
   a draft.
-- Every step is stored before the next (`src/db`), so a retry writes nothing twice. The first start acts on nothing it finds (P5).
-- Code and logs English; Invoice Ninja's notes and the pushes German (P6).
+- Every step is stored before the next (`src/db`), so a retry writes nothing twice. The first start acts on nothing it finds (ADR 0006).
+- Code and logs English; Invoice Ninja's notes and the pushes German.
 - `src/config.ts` (`VARIABLES`) and `.env.example` list the same variables (`config.test.ts`). Only `src/db/` touches the database.
 - Tests never reach the network (`src/testing/services.ts` fakes Bambuddy, Invoice Ninja and ntfy).
+- Without its key and token the bridge starts, answers /health and waits. 30 failed minutes in a row push once.
 - Merge only when Marcel says so.

@@ -1,4 +1,4 @@
-// The print-bridge's settings, read once at start. The Bambuddy key and the Invoice Ninja token may be missing: then the bridge waits (design P8), so it can be
+// The print-bridge's settings, read once at start. The Bambuddy key and the Invoice Ninja token may be missing: then the bridge waits, so it can be
 // deployed before they exist. A wrong value stops the start, naming every such variable. VARIABLES names every variable read anywhere;
 // .env.example lists exactly those (config.test.ts).
 import * as z from "zod";
