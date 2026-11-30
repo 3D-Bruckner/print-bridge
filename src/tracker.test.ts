@@ -377,4 +377,86 @@ describe("the minute", () => {
     await tick(rt);
     expect(svc.calls.slice(before).filter((c) => /\/quotes\/q\d/.test(c.url))).toHaveLength(1);
   });
+
+  /** A quote printed and converted, while Invoice Ninja makes invoices of `status`. */
+  async function convertedAs(status: string) {
+    const { rt, svc } = setup();
+    const q = svc.quote("3D-2026-0010");
+    svc.conversion.status = status;
+    await firstTick(rt);
+    Object.assign(svc.printer, finished("3D-2026-0010 Vase", "2026-11-21T09:10:00+00:00"));
+    await tick(rt);
+    return { rt, svc, q, inv: svc.invoices.get(q.invoice_id)! };
+  }
+  const invoiceWrites = (svc: ReturnType<typeof setup>["svc"]) => svc.calls.filter((c) => c.method === "PUT" && c.url.includes("/invoices/"));
+
+  it("writes nothing to a converted invoice that isn't a draft, and says so once", async () => {
+    const { rt, svc, inv } = await convertedAs("2");
+    await tick(rt);
+    expect(invoiceWrites(svc)).toEqual([]);
+    expect(svc.pushes).toEqual([
+      {
+        title: `Rechnung ${inv.number} ist kein Entwurf`,
+        message: `Invoice Ninja hat aus 3D-2026-0010 keinen Entwurf gemacht. An der Rechnung ist nichts eingetragen, und es wird kein Angebot mehr umgewandelt, bis sie bezahlt, storniert oder gelöscht ist.`,
+      },
+    ]);
+    expect(svc.priorities).toEqual([5]);
+  });
+
+  it.each([
+    ["deleted", { is_deleted: true }],
+    ["cancelled", { status_id: "5" }],
+    ["paid", { status_id: "4" }],
+  ])("converts nothing more until that invoice is %s, and still keeps the finished print", async (_, dealt) => {
+    const { rt, svc, inv } = await convertedAs("2");
+    svc.conversion.status = "1";
+    const b = svc.quote("3D-2026-0011");
+    Object.assign(svc.printer, finished("3D-2026-0011 Vase", "2026-11-21T09:20:00+00:00"));
+    await tick(rt);
+    await tick(rt);
+    expect(b.status_id).toBe("3");
+    expect(svc.pushes.map((p) => p.title).slice(1)).toEqual(["Umwandlung angehalten: 3D-2026-0011"]);
+    Object.assign(inv, dealt);
+    await tick(rt);
+    expect(b.status_id).toBe("4");
+    expect(b.private_notes.match(/Gedruckt am/g)).toHaveLength(1);
+  });
+
+  it("converts again when that invoice doesn't exist any more", async () => {
+    const { rt, svc, inv } = await convertedAs("2");
+    svc.conversion.status = "1";
+    svc.invoices.delete(inv.id);
+    const b = svc.quote("3D-2026-0011");
+    Object.assign(svc.printer, finished("3D-2026-0011 Vase", "2026-11-21T09:20:00+00:00"));
+    await tick(rt);
+    expect(b.status_id).toBe("4");
+  });
+
+  it("checks for a draft even when the conversion's answer was lost", async () => {
+    const { rt, svc } = setup();
+    const q = svc.quote("3D-2026-0010");
+    svc.conversion.status = "2";
+    await firstTick(rt);
+    Object.assign(svc.printer, finished("3D-2026-0010 Vase"));
+    svc.failWhen((c) => (c.url.includes("/invoices/") ? new Response(null, { status: 503 }) : undefined));
+    await tick(rt);
+    expect(q.status_id).toBe("4");
+    svc.failWhen(() => undefined);
+    await tick(rt);
+    expect(invoiceWrites(svc)).toEqual([]);
+    expect(svc.pushes.map((p) => p.title)).toEqual([expect.stringContaining("ist kein Entwurf")]);
+  });
+
+  it("finishes a draft whose conversion's answer was lost, instead of calling it a reprint", async () => {
+    const { rt, svc } = setup();
+    const q = svc.quote("3D-2026-0010");
+    await firstTick(rt);
+    Object.assign(svc.printer, finished("3D-2026-0010 Vase"));
+    svc.failWhen((c) => (c.url.includes("/invoices/") ? new Response(null, { status: 503 }) : undefined));
+    await tick(rt);
+    svc.failWhen(() => undefined);
+    await tick(rt);
+    expect(svc.invoices.get(q.invoice_id)!.custom_value2).toBe("fertig");
+    expect(svc.pushes.map((p) => p.title)).toEqual(["Fertig: 3D-2026-0010"]);
+  });
 });
