@@ -42,6 +42,13 @@ const OLD_NUMBER = /\b3D-\d{4}-\d{4}\b/;
 /** After this many failed minutes in a row, one push. */
 const STUCK_AFTER = 30;
 
+/** Failed minutes in a row after which the log says that the minute hangs. */
+const HANGS_AFTER = 5;
+const MINUTE = "minute";
+
+/** How long the log is kept. */
+const KEPT_MS = 90 * 24 * 60 * 60_000;
+
 const toldUnconfigured = new WeakSet<object>();
 const health = new WeakMap<object, { failures: number; told: boolean; lastOk: string | null }>();
 
@@ -61,6 +68,8 @@ export async function tick(rt: Runtime): Promise<void> {
   health.set(rt.store, h);
   try {
     await minute(rt);
+    rt.store.closeEvents(MINUTE, now(rt));
+    rt.store.pruneEvents(new Date(rt.clock().getTime() - KEPT_MS).toISOString());
     h.failures = 0;
     h.told = false;
     h.lastOk = now(rt);
@@ -75,6 +84,17 @@ export async function tick(rt: Runtime): Promise<void> {
         message: `Seit ${STUCK_AFTER} Minuten klappt nichts: ${error}. Ein Schlüssel falsch oder ein Dienst aus?`,
       });
     }
+    if (h.failures >= HANGS_AFTER) minuteHangs(rt, error);
+  }
+}
+
+/** After the push, and never in its way: the database may be what is broken. */
+function minuteHangs(rt: Runtime, error: string): void {
+  try {
+    const unsettled = rt.store.getState(CONVERTING) ? ". Eine Umwandlung ist noch ungeklärt" : "";
+    event(rt, { kind: "minute", subject: "print-bridge", text: `Seit ${HANGS_AFTER} Minuten klappt nichts: ${error}${unsettled}`, openKey: MINUTE });
+  } catch (e) {
+    rt.log.warn({ error: e instanceof Error ? e.message : String(e) }, "print-bridge: the log could not be written");
   }
 }
 
@@ -98,7 +118,9 @@ async function minute(rt: Runtime): Promise<void> {
     }
   };
   await checkLostConversion(rt);
-  await each(await approvedQuotes(rt), (q) => makeDraft(rt, q));
+  const approved = await approvedQuotes(rt);
+  letGo(rt, approved);
+  await each(approved, (q) => makeDraft(rt, q));
   const prints = await recentPrints(rt);
   if (!rt.store.getState(SINCE)) {
     // The first look: everything archived so far happened before the bridge was there (ADR 0008).
@@ -127,12 +149,28 @@ async function checkLostConversion(rt: Runtime): Promise<void> {
   else rt.store.setState(CONVERTING, "");
 }
 
+/** A held-up quote that is approved no more (converted by hand, deleted) hangs no more. */
+function letGo(rt: Runtime, approved: Quote[]): void {
+  const keys = new Set(approved.map((q) => heldUp(q.id)));
+  for (const e of rt.store.openEvents()) if (e.kind === "held_up" && !keys.has(e.open_key!)) rt.store.closeEvents(e.open_key!, now(rt));
+}
+
+const heldUp = (quoteId: string) => `held_up:${quoteId}`;
+const notADraft = (invoiceId: string) => `not_a_draft:${invoiceId}`;
+
 const toldHeldUp = new WeakMap<object, Set<string>>();
 
 /** The approved quote as a draft, unless an earlier conversion made something else (ADR 0007): then it waits, with one push. */
 async function makeDraft(rt: Runtime, quote: Quote): Promise<void> {
   const stopped = rt.store.getState(NOT_A_DRAFT);
   if (stopped && (await isOpen(rt, stopped))) {
+    event(rt, {
+      kind: "held_up",
+      subject: quote.number,
+      text: "Umwandlung angehalten: eine frühere Umwandlung war kein Entwurf",
+      openKey: heldUp(quote.id),
+      todo: "Geht von selbst weiter, wenn jene Rechnung bezahlt, storniert oder gelöscht ist.",
+    });
     const told = toldHeldUp.get(rt.store) ?? new Set<string>();
     toldHeldUp.set(rt.store, told);
     if (told.has(quote.id)) return;
@@ -145,7 +183,11 @@ async function makeDraft(rt: Runtime, quote: Quote): Promise<void> {
     });
     return;
   }
-  if (stopped) rt.store.setState(NOT_A_DRAFT, "");
+  if (stopped)
+    rt.store.transaction(() => {
+      rt.store.setState(NOT_A_DRAFT, "");
+      rt.store.closeEvents(notADraft(stopped), now(rt));
+    });
   rt.store.setState(CONVERTING, quote.id);
   await converted(rt, quote, await convert(rt, quote.id));
 }
@@ -155,6 +197,13 @@ async function converted(rt: Runtime, quote: Quote, invoice: Invoice): Promise<v
     rt.store.transaction(() => {
       rt.store.setState(NOT_A_DRAFT, invoice.id);
       rt.store.setState(CONVERTING, "");
+      event(rt, {
+        kind: "not_a_draft",
+        subject: invoice.number,
+        text: "Kein Entwurf: es wird kein Angebot mehr umgewandelt",
+        openKey: notADraft(invoice.id),
+        todo: "Rechnung prüfen. Schon bezahlt, storniert oder gelöscht? Dann Erledigt drücken.",
+      });
     });
     rt.log.error({ quote: quote.number, invoice: invoice.number }, "print-bridge: the conversion made no draft; nothing more is converted");
     await push(rt, {
@@ -166,6 +215,7 @@ async function converted(rt: Runtime, quote: Quote, invoice: Invoice): Promise<v
   }
   rt.store.transaction(() => {
     rt.store.setState(CONVERTING, "");
+    rt.store.closeEvents(heldUp(quote.id), now(rt));
     event(rt, { kind: "draft", subject: invoice.number, text: `Entwurf angelegt aus ${quote.number}, wartet` });
   });
   rt.log.info({ quote: quote.number, invoice: invoice.number }, "print-bridge: quote approved, its draft waits for its print");

@@ -185,3 +185,137 @@ describe("the log of a print without a job", () => {
     expect(JSON.stringify([lines, svc.pushes])).not.toContain("Geheimnis");
   });
 });
+
+const open = (rt: Runtime) => rt.store.openEvents().map((e) => [e.kind, e.subject, e.text, e.open_key, e.todo]);
+const openKinds = (rt: Runtime) => rt.store.openEvents().map((e) => e.kind);
+
+describe("a conversion that makes no draft", () => {
+  async function stopped() {
+    const { rt, svc } = setup();
+    svc.conversion.status = "2";
+    const q = svc.quote(AN);
+    await tick(rt);
+    svc.conversion.status = "1";
+    return { rt, svc, inv: svc.invoices.get(q.invoice_id)! };
+  }
+
+  it("hangs", async () => {
+    const { rt, inv } = await stopped();
+    expect(open(rt)).toEqual([
+      [
+        "not_a_draft",
+        inv.number,
+        "Kein Entwurf: es wird kein Angebot mehr umgewandelt",
+        `not_a_draft:${inv.id}`,
+        "Rechnung prüfen. Schon bezahlt, storniert oder gelöscht? Dann Erledigt drücken.",
+      ],
+    ]);
+  });
+
+  it("makes the next quote hang, once, also after a restart, until both are over", async () => {
+    const { rt, svc, inv } = await stopped();
+    const b = svc.quote(AN2);
+    await tick(rt);
+    await tick(rt);
+    await tick({ ...rt, store: { ...rt.store } }); // a store not seen before: what is told is in memory
+    expect(open(rt)[1]).toEqual([
+      "held_up",
+      AN2,
+      "Umwandlung angehalten: eine frühere Umwandlung war kein Entwurf",
+      `held_up:${b.id}`,
+      "Geht von selbst weiter, wenn jene Rechnung bezahlt, storniert oder gelöscht ist.",
+    ]);
+    expect(openKinds(rt)).toEqual(["not_a_draft", "held_up"]);
+    inv.status_id = "4";
+    await tick(rt);
+    expect(b.status_id).toBe("4");
+    expect(openKinds(rt)).toEqual([]);
+  });
+
+  it.each([
+    ["converted by hand", { status_id: "4", invoice_id: "h" }],
+    ["deleted", { is_deleted: true }],
+  ])("lets go of a held-up quote that is %s", async (_, over) => {
+    const { rt, svc } = await stopped();
+    const b = svc.quote(AN2);
+    await tick(rt);
+    expect(openKinds(rt)).toEqual(["not_a_draft", "held_up"]);
+    Object.assign(b, over);
+    await tick(rt);
+    expect(openKinds(rt)).toEqual(["not_a_draft"]);
+  });
+
+  it("marked done stays done, and changes nothing the bridge does", async () => {
+    const run = async (mark: boolean) => {
+      const { rt, svc } = await stopped();
+      svc.quote(AN2);
+      await tick(rt);
+      if (mark) for (const e of rt.store.openEvents()) rt.store.markEvent(e.id, true, "2026-11-21T09:00:00.000Z");
+      await tick(rt);
+      return { open: openKinds(rt), calls: svc.calls.map((c) => [c.method, c.url, c.body]) };
+    };
+    const [marked, plain] = [await run(true), await run(false)];
+    expect(marked.open).toEqual([]);
+    expect(plain.open).toEqual(["not_a_draft", "held_up"]);
+    expect(marked.calls).toEqual(plain.calls);
+  });
+});
+
+describe("a minute that fails", () => {
+  async function failing(minutes: number) {
+    const { rt, svc } = setup();
+    svc.failWhen((c) => (c.url.startsWith("https://ntfy.test") ? undefined : new Response(null, { status: 503 })));
+    for (let i = 0; i < minutes; i++) await tick(rt);
+    return { rt, svc };
+  }
+
+  it("opens nothing four times in a row", async () => expect(open((await failing(4)).rt)).toEqual([]));
+
+  it("hangs after the fifth, once, with the error", async () => {
+    const { rt } = await failing(7);
+    expect(open(rt)).toEqual([["minute", "print-bridge", "Seit 5 Minuten klappt nichts: invoiceninja answered 503", "minute", null]]);
+  });
+
+  it("says that a conversion's answer is still missing", async () => {
+    const { rt, svc } = setup();
+    rt.store.setState("converting", "q1");
+    svc.failWhen(() => new Response(null, { status: 503 }));
+    for (let i = 0; i < 5; i++) await tick(rt);
+    expect(open(rt)[0]![2]).toBe("Seit 5 Minuten klappt nichts: invoiceninja answered 503. Eine Umwandlung ist noch ungeklärt");
+  });
+
+  it("is over with the next good minute, and hangs again the next time, marked done or not", async () => {
+    const { rt, svc } = await failing(5);
+    rt.store.markEvent(rt.store.openEvents()[0]!.id, true, "2026-11-21T09:00:00.000Z");
+    await tick(rt);
+    expect(open(rt)).toEqual([]);
+    svc.failWhen(() => undefined);
+    await tick(rt);
+    svc.failWhen(() => new Response(null, { status: 503 }));
+    for (let i = 0; i < 5; i++) await tick(rt);
+    expect(openKinds(rt)).toEqual(["minute"]);
+    svc.failWhen(() => undefined);
+    await tick(rt);
+    expect(openKinds(rt)).toEqual([]);
+  });
+
+  it("still pushes when the log can't be written", async () => {
+    const { rt, svc } = setup();
+    rt.store.addEvent = () => {
+      throw new Error("disk full");
+    };
+    svc.failWhen((c) => (c.url.startsWith("https://ntfy.test") ? undefined : new Response(null, { status: 503 })));
+    for (let i = 0; i < 31; i++) await tick(rt);
+    expect(svc.pushes.map((p) => p.title)).toEqual(["print-bridge hängt"]);
+  });
+});
+
+it("forgets an event after 90 days with a good minute, but not one that hangs", async () => {
+  const { rt } = setup();
+  const at = (days: number) => new Date(Date.parse("2026-11-21T09:00:00.000Z") - days * 86_400_000).toISOString();
+  rt.store.addEvent({ kind: "draft", subject: "91", text: "" }, at(91));
+  rt.store.addEvent({ kind: "unmatched", subject: "open", text: "", openKey: "print:9" }, at(91));
+  rt.store.addEvent({ kind: "draft", subject: "89", text: "" }, at(89));
+  await tick(rt);
+  expect(rt.store.recentEvents(9).map((e) => e.subject)).toEqual(["89", "open"]);
+});

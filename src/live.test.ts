@@ -189,3 +189,67 @@ describe("what the old services left", () => {
     expect(live.hidden).toBe(true);
   });
 });
+
+describe("the log of the camera", () => {
+  const dead = () => (camera = () => new Response("no", { status: 500 }));
+  const back = () => (camera = () => new Response(JPEG));
+  const minutes = async (n: number) => {
+    for (let i = 0; i <= n; i++) {
+      await liveRound(rt, live);
+      now += 60_000;
+    }
+  };
+  const log = () => rt.store.recentEvents(9).map((e) => [e.kind, e.subject, e.open_key, e.closed_by]);
+
+  it("has nothing while the camera works", async () => {
+    await minutes(12);
+    expect(log()).toEqual([]);
+  });
+
+  it("has a dead camera that hangs once, and its end", async () => {
+    dead();
+    await minutes(12);
+    expect(log()).toEqual([["camera", "Kamera", "camera", null]]);
+    back();
+    await minutes(2);
+    expect(log()).toEqual([
+      ["camera_back", "Kamera", null, null],
+      ["camera", "Kamera", "camera", "bridge"],
+    ]);
+  });
+
+  it("hangs although its push failed", async () => {
+    const answer = rt.fetch;
+    rt.fetch = (async (u: string, i?: RequestInit) =>
+      u.startsWith("https://ntfy.test/") ? new Response(null, { status: 500 }) : answer(u, i)) as typeof fetch;
+    dead();
+    await minutes(12);
+    expect(log()).toEqual([["camera", "Kamera", "camera", null]]);
+  });
+
+  it("has no second one after a restart, and a good picture ends it", async () => {
+    dead();
+    await minutes(12);
+    live = createLive(rt);
+    await minutes(12);
+    expect(log()).toHaveLength(1);
+    live = createLive(rt);
+    back();
+    await minutes(1);
+    expect(log().map((e) => e[0])).toEqual(["camera_back", "camera"]);
+    expect(rt.store.openEvents()).toEqual([]);
+  });
+
+  it("hangs again after one marked done is over", async () => {
+    dead();
+    await minutes(12);
+    rt.store.markEvent(rt.store.openEvents()[0]!.id, true, rt.clock().toISOString());
+    await minutes(2);
+    expect(rt.store.openEvents()).toEqual([]);
+    back();
+    await minutes(1);
+    dead();
+    await minutes(12);
+    expect(rt.store.openEvents()).toHaveLength(1);
+  });
+});
