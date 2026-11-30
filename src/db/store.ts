@@ -34,6 +34,8 @@ export type Store = {
    * whose cause can come back (it would hang again); a print's can't.
    */
   pruneEvents(before: string): void;
+  /** What Marcel marked done last. */
+  markedEvents(limit: number): EventRow[];
   getState(key: string): string | undefined;
   setState(key: string, value: string): void;
   transaction<T>(fn: () => T): T;
@@ -97,6 +99,7 @@ export function openStore(dataDir: string): Store {
       ) > 0,
     openEvents: () => all(q.selectFrom("events").selectAll().where("open_key", "is not", null).where("closed_at", "is", null).orderBy("id")),
     recentEvents: (limit) => all(q.selectFrom("events").selectAll().orderBy("id", "desc").limit(limit)),
+    markedEvents: (limit) => all(q.selectFrom("events").selectAll().where("closed_by", "=", "marcel").orderBy("closed_at", "desc").limit(limit)),
     pruneEvents: (before) =>
       void run(
         q

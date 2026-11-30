@@ -120,7 +120,8 @@ describe("Erledigt", () => {
     rt.store.closeEvents("minute", "2026-11-21T08:30:00.000Z");
     expect(part("log")).toContain("Gelöst um 09:30");
     expect(part("log")).not.toContain("Wieder öffnen");
-    expect(mark(id, 0).status).toBe(400);
+    expect(mark(id, 0).status).toBe(303);
+    expect(part("hang")).toContain("Nichts hängt.");
   });
 
   it("is refused without the token or from another site", () => {
@@ -131,27 +132,62 @@ describe("Erledigt", () => {
     expect(rt.store.openEvents()).toHaveLength(1);
   });
 
-  it.each([
-    "id=1",
-    "done=1",
-    "id=1&done=2",
-    "id=1&id=2&done=1",
-    "id=1&done=1&done=0",
-    "id=1e0&done=1",
-    "id=-1&done=1",
-    "id=99&done=1",
-    `id=${"9".repeat(400)}&done=1`,
-  ])("refuses %s", (body) => {
-    add({ openKey: "print:1" });
-    expect(ask("POST", "/control/event", control, body).status).toBe(400);
-    expect(rt.store.openEvents()).toHaveLength(1);
+  it.each(["id=1", "done=1", "id=1&done=2", "id=1&id=2&done=1", "id=1&done=1&done=0", "id=1e0&done=1", "id=-1&done=1", `id=${"9".repeat(400)}&done=1`])(
+    "refuses %s",
+    (body) => {
+      add({ openKey: "print:1" });
+      expect(ask("POST", "/control/event", control, body).status).toBe(400);
+      expect(rt.store.openEvents()).toHaveLength(1);
+    },
+  );
+
+  it.each([99, "plain"])("of an out-of-date page leads back to the page and changes nothing (%s)", (which) => {
+    const id = which === "plain" ? add() : 99;
+    const before = rt.store.recentEvents(9);
+    const a = mark(id, 1);
+    expect([a.status, a.headers.Location]).toEqual([303, "/"]);
+    expect(rt.store.recentEvents(9)).toEqual(before);
   });
 
-  it("is refused for an entry that never hung", () => expect(mark(add(), 1).status).toBe(400));
+  it("can be undone although 50 newer entries followed", () => {
+    const id = add({ subject: "Alt.", openKey: "print:1" });
+    for (let i = 0; i < 50; i++) add({ subject: "neu" });
+    mark(id, 1);
+    expect(part("log").match(/Alt\./g)!.length).toBeGreaterThan(0);
+    expect(part("log")).toContain("Wieder öffnen");
+    expect(part("log").match(/<li>/g)).toHaveLength(51);
+    mark(id, 0);
+    expect(part("hang")).toContain("Alt.");
+  });
+
+  it("says so when it can't be stored", () => {
+    const id = add({ openKey: "print:1" });
+    rt.store.markEvent = () => {
+      throw new Error("disk full");
+    };
+    expect(mark(id, 1).status).toBe(503);
+  });
 });
 
 it("keeps the log out of every other answer", () => {
   add({ subject: "Geheimnis", text: "Geheimnis", openKey: "print:1" });
   for (const path of ["/health", "/status.json", "/live.jpg", "/colors.json", "/costs", "/", "/event", "/control/event"])
     expect(String(ask("GET", path, {}).body)).not.toContain("Geheimnis");
+});
+
+describe("an unreadable log", () => {
+  it.each(["openEvents", "recentEvents", "markedEvents"] as const)("leaves the hide switch on the page (%s)", (what) => {
+    rt.store[what] = () => {
+      throw new Error("database disk image is malformed");
+    };
+    expect(ask("GET", "/control").status).toBe(200);
+    expect(part("hang")).toContain("Das Protokoll ist nicht lesbar.");
+    expect(html()).not.toContain("Nichts hängt.");
+    expect(part("switch")).toContain('name="hidden" value="1"');
+  });
+});
+
+it.each(["/control/event", "/control/visibility"])("leads from %s back to the page, where a new sign-in ends", (path) => {
+  const a = ask("GET", path);
+  expect([a.status, a.headers.Location, a.body]).toEqual([303, "/", null]);
 });

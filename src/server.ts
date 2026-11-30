@@ -42,6 +42,8 @@ export function staleJobs(rt: Runtime, jobs: Jobs): string[] {
   return (Object.keys(STALE_AFTER_MS) as (keyof typeof STALE_AFTER_MS)[]).filter((k) => now - (last[k] ?? jobs.startedAt) > STALE_AFTER_MS[k]);
 }
 
+const toPage: Answer = { status: 303, headers: { "Cache-Control": "no-store", Location: "/" }, body: null };
+
 /** The form's one value of this name; null for none or several. */
 const only = (form: URLSearchParams, name: string): string | null => (form.getAll(name).length === 1 ? form.get(name) : null);
 const flag = (value: string | null): boolean | null => (value === "1" ? true : value === "0" ? false : null);
@@ -53,12 +55,13 @@ function switchHidden(rt: Runtime, live: Live, form: URLSearchParams): boolean {
   return true;
 }
 
-/** "Erledigt" and its undoing: the entry in the log and nothing else. */
+/** "Erledigt" and its undoing: the entry in the log and nothing else. An entry that can't be marked (any more) is an out-of-date page's. */
 function markEvent(rt: Runtime, form: URLSearchParams): boolean {
   const id = only(form, "id");
   const done = flag(only(form, "done"));
   if (done === null || !id || !/^[1-9]\d{0,14}$/.test(id)) return false;
-  return rt.store.markEvent(Number(id), done, rt.clock().toISOString());
+  rt.store.markEvent(Number(id), done, rt.clock().toISOString());
+  return true;
 }
 
 function route(rt: Runtime, live: Live, jobs: Jobs, r: Request): Answer {
@@ -66,10 +69,17 @@ function route(rt: Runtime, live: Live, jobs: Jobs, r: Request): Answer {
   if (method === "POST" && (path === "/control/visibility" || path === "/control/event")) {
     if (!bearer(r.header("authorization"), rt.config.controlToken) || r.header("sec-fetch-site") !== "same-origin") return plain(403, "forbidden");
     const form = new URLSearchParams(r.body.toString());
-    if (!(path === "/control/event" ? markEvent(rt, form) : switchHidden(rt, live, form))) return plain(400, "bad value");
-    return { status: 303, headers: { "Cache-Control": "no-store", Location: "/" }, body: null };
+    try {
+      if (!(path === "/control/event" ? markEvent(rt, form) : switchHidden(rt, live, form))) return plain(400, "bad value");
+    } catch (e) {
+      rt.log.error({ error: e instanceof Error ? e.message : "error" }, "page: not stored");
+      return plain(503, "Nicht gespeichert: die Datenbank antwortet nicht.", { "Content-Language": "de" });
+    }
+    return toPage;
   }
   if (method !== "GET" && method !== "HEAD") return plain(404, "not found");
+  // Where a sign-in that ran out under a button ends.
+  if (path === "/control/visibility" || path === "/control/event") return toPage;
   if (path === "/health") {
     if (!rt.store.answers()) return { status: 503, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "unavailable" }) };
     const stale = staleJobs(rt, jobs);

@@ -6,6 +6,7 @@ import type { EventKind } from "./db/schema.ts";
 import type { Runtime } from "./runtime.ts";
 
 const NEWEST = 50;
+const MARKED = 10;
 
 const STYLE = `
 :root{color-scheme:light dark;--bg:light-dark(#f5f5f5,#1a1a1a);--card:light-dark(#fff,#2d2d2d);--ink:light-dark(#1a1a1a,#fff);--mute:light-dark(#4a4a4a,#b8b8b8);--line:light-dark(#d4d4d4,#4a4a4a);--accent:#00ae42;--warn:light-dark(#fdf0d8,#3a2c10);--warnink:light-dark(#6d4300,#ffd48a)}
@@ -83,12 +84,30 @@ function log(events: EventRow[], now: Date): string {
   return `<section id="log"><h2>Protokoll</h2>${items.length ? `<ul>${items.join("")}</ul>` : "<p>Noch nichts passiert.</p>"}</section>`;
 }
 
+/** The newest entries, and what Marcel marked done last even if it is older: it can be undone here. */
+function logged(rt: Runtime): EventRow[] {
+  const newest = rt.store.recentEvents(NEWEST);
+  const ids = new Set(newest.map((e) => e.id));
+  return [...newest, ...rt.store.markedEvents(MARKED).filter((e) => !ids.has(e.id))];
+}
+
+/** What the store says; the hide switch must be there even when it can't be read. */
+function aroundSwitch(rt: Runtime, now: Date): [string, string] {
+  try {
+    return [hangs(rt.store.openEvents(), now), log(logged(rt), now)];
+  } catch (e) {
+    rt.log.error({ error: e instanceof Error ? e.message : "error" }, "page: the log could not be read");
+    return [`<section id="hang" class="on"><h2>Das Protokoll ist nicht lesbar.</h2><p>Die Datenbank von print-bridge antwortet nicht.</p></section>`, ""];
+  }
+}
+
 export function controlPage(rt: Runtime, hidden: boolean): string {
   const now = rt.clock();
+  const [before, after] = aroundSwitch(rt, now);
   return (
     `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<title>print-bridge</title><style>${STYLE}</style></head><body><main>` +
     `<header><h1>print-bridge</h1><small>Geladen um ${when(now.toISOString(), now)}</small></header>` +
-    `${hangs(rt.store.openEvents(), now)}${hideSwitch(hidden)}${log(rt.store.recentEvents(NEWEST), now)}</main></body></html>`
+    `${before}${hideSwitch(hidden)}${after}</main></body></html>`
   );
 }
