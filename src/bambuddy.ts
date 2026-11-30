@@ -1,4 +1,4 @@
-// The A1's prints as Bambuddy archives them (design P2, changed 2026-11-21: Bambuddy instead of Home Assistant): one entry per print,
+// The A1's prints as Bambuddy archives them (ADR 0004): one entry per print,
 // with its own id, its name, its status (printing, then completed, failed or cancelled), when it started and ended, how long it really
 // took and the filament it used. Read with a Bambuddy API key that may only read (X-API-Key).
 import type { Runtime } from "./runtime.ts";

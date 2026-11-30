@@ -1,10 +1,10 @@
-// The print-bridge's minute (design "What it does"): approved quotes wait; a print that starts belongs to its quote (im Druck); a print
+// The print-bridge's minute: approved quotes wait; a print that starts belongs to its quote (im Druck); a print
 // that ends writes its time and grams to the quote and, with its last part, makes the invoice draft (fertig); a failed one puts the quote
 // back to waiting. The prints are Bambuddy's archive (one entry per print, by its id); every step is written down before the next
 // (src/db), so a failure in the middle is picked up the next minute without writing anything twice. Without its key and token it does
-// nothing (design P8).
+// nothing.
 //
-// Converting is the one step that is hard to undo, so it happens only when everything is certain (review of 2026-11-20, design P9): the
+// Converting is the one step that is hard to undo, so it happens only when everything is certain (ADR 0006): the
 // print was seen running, or began after the bridge first looked; its name carries the number of an approved quote;
 // every part is done; and the quote isn't converted already (a reprint is noted).
 import { recentPrints, type Print } from "./bambuddy.ts";
@@ -17,7 +17,7 @@ import { ServiceError } from "./serviceerror.ts";
 
 /** When the bridge first looked at Bambuddy's archive: an ended print that began before it is history, not work. */
 const SINCE = "since";
-/** After this many failed minutes in a row, one push (review I4). */
+/** After this many failed minutes in a row, one push. */
 const STUCK_AFTER = 30;
 
 const toldUnconfigured = new WeakSet<object>();
@@ -65,7 +65,7 @@ async function minute(rt: Runtime): Promise<void> {
   const waiting = await markWaiting(rt);
   const prints = await recentPrints(rt);
   if (!rt.store.getState(SINCE)) {
-    // The first look: everything archived so far happened before the bridge was there (design P5).
+    // The first look: everything archived so far happened before the bridge was there (ADR 0006).
     for (const p of prints) seen(rt, p.id);
     rt.store.setState(SINCE, now(rt));
     rt.log.info({ prints: prints.length }, "print-bridge: first look at the archive; what is there is left alone");
@@ -112,7 +112,7 @@ async function follow(rt: Runtime, p: Print, waiting: Quote[]): Promise<void> {
   let row = rt.store.print(p.id);
   if (!row) {
     // An archive entry not seen before is work while it prints, or when it ended after the bridge first looked; one that never
-    // started (an uploaded file, not a print) or began before that is history (review C1).
+    // started (an uploaded file, not a print) or began before that is history (ADR 0006).
     const since = Date.parse(rt.store.getState(SINCE)!);
     const began = p.startedAt ? Date.parse(p.startedAt) : NaN;
     const fresh = p.status === "printing" || ((p.status === "completed" || p.status === "failed") && began >= since - 60_000);
@@ -126,7 +126,7 @@ async function follow(rt: Runtime, p: Print, waiting: Quote[]): Promise<void> {
   return fail(rt, row);
 }
 
-/** The quote was deleted after its print began. Not "done": a restored quote must not count this print as one of its parts (P9). */
+/** The quote was deleted after its print began. Not "done": a restored quote must not count this print as one of its parts (ADR 0003). */
 async function quoteDeleted(rt: Runtime, row: PrintRow): Promise<void> {
   rt.store.updatePrint(row.start, { state: "unmatched" }, now(rt));
   rt.log.warn({ quote: row.quote_number }, "print-bridge: a print ended whose quote is deleted");
@@ -143,7 +143,7 @@ async function unmatched(rt: Runtime, id: string, name: string, message: string)
   return rt.store.print(id)!;
 }
 
-/** A print without a quote number is private (ADR 0001): recorded, attached to nothing; while quotes wait, one push without sound. */
+/** A print without a quote number is private (ADR 0002): recorded, attached to nothing; while quotes wait, one push without sound. */
 async function privatePrint(rt: Runtime, p: Print, waiting: Quote[]): Promise<PrintRow> {
   rt.store.insertPrint({ start: p.id, task: p.name, quote_id: null, quote_number: null, part: null, parts: null, state: "unmatched" }, now(rt));
   rt.log.info({ print: p.id, waiting: waiting.length }, "print-bridge: a print without a quote number, taken as private");
@@ -156,7 +156,7 @@ async function privatePrint(rt: Runtime, p: Print, waiting: Quote[]): Promise<Pr
   return rt.store.print(p.id)!;
 }
 
-/** A print not seen before: the approved quote its name has the number of (design P4). */
+/** A print not seen before: the approved quote its name has the number of (ADR 0006). */
 async function begin(rt: Runtime, p: Print, waiting: Quote[]): Promise<PrintRow> {
   const number = p.name.match(rt.config.quotePattern)?.[0];
   const parts = partOf(p.name);
@@ -216,7 +216,7 @@ async function finish(rt: Runtime, row: PrintRow, p: Print): Promise<void> {
     rt.store.updatePrint(row.start, { state: "done" }, now(rt));
     await push(rt, { title, message });
   };
-  // A reprint of a quote that is an invoice already: noted, nothing else (review I1).
+  // A reprint of a quote that is an invoice already: noted, nothing else (ADR 0006).
   if (quote.statusId === CONVERTED) {
     const invoice = await invoiceFor(rt, quote.id);
     return done(
@@ -229,7 +229,7 @@ async function finish(rt: Runtime, row: PrintRow, p: Print): Promise<void> {
       `Gedruckt: ${row.quote_number}`,
       `Gedruckt${what ? ` (${what})` : ""} und notiert; das Angebot ist nicht mehr angenommen, also keine Rechnung.`,
     );
-  // Only a print attached by a version from before ADR 0001, which still guessed the only waiting quote.
+  // Only a print attached by a version from before ADR 0002, which still guessed the only waiting quote.
   if (row.assumed)
     return done(
       `Gedruckt, bitte prüfen: ${row.quote_number}`,
@@ -246,7 +246,7 @@ async function finish(rt: Runtime, row: PrintRow, p: Print): Promise<void> {
   return done(`Fertig: ${row.quote_number}`, `Gedruckt${what ? ` (${what})` : ""}. Rechnungsentwurf ${invoice.number} ist angelegt: prüfen und senden.`);
 }
 
-/** Whether this part completes the quote: every part 1..parts done, this one included, each counted once (review I2). */
+/** Whether this part completes the quote: every part 1..parts done, this one included, each counted once (ADR 0006). */
 function lastPart(rt: Runtime, row: PrintRow): boolean {
   const others = rt.store.partsDone(row.quote_id!);
   const thisIsNew = !rt.store.partDone(row.quote_id!, row.part!);

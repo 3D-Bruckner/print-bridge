@@ -5,9 +5,9 @@ export type Migration = { name: string; sql: string };
 export const MIGRATIONS: Migration[] = [
   {
     // One row per print the A1 reported, by its start time (the printer's own id for a print is not exposed): which quote it belongs
-    // to, which part of how many, and how far the bridge got with it. seen: found at the first start and never acted on (design P5).
+    // to, which part of how many, and how far the bridge got with it. seen: found at the first start and never acted on (ADR 0006).
     // note_written: the quote's "Gedruckt am …" line is there, so a retry doesn't write it twice. assumed: matched as the only waiting
-    // quote, not by number; such a print is noted but never converts the quote (review C2).
+    // quote, not by number; such a print is noted but never converts the quote (until ADR 0002).
     name: "prints",
     sql: `
       create table prints (
