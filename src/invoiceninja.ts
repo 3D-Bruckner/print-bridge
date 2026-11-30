@@ -4,10 +4,10 @@
 import type { Runtime } from "./runtime.ts";
 import { call } from "./serviceerror.ts";
 
-export type Quote = { id: string; number: string; statusId: string; druckstatus: string; privateNotes: string; invoiceId: string };
+export type Quote = { id: string; number: string; statusId: string; druckstatus: string; privateNotes: string; invoiceId: string; deleted: boolean };
 export type Druckstatus = "wartet" | "im Druck" | "fertig" | "verschickt";
 
-type Raw = { id: string; number: string; status_id: string; custom_value2?: string; private_notes?: string; invoice_id?: string };
+type Raw = { id: string; number: string; status_id: string; custom_value2?: string; private_notes?: string; invoice_id?: string; is_deleted?: boolean };
 const toQuote = (q: Raw): Quote => ({
   id: q.id,
   number: q.number,
@@ -15,6 +15,7 @@ const toQuote = (q: Raw): Quote => ({
   druckstatus: q.custom_value2 ?? "",
   privateNotes: q.private_notes ?? "",
   invoiceId: q.invoice_id ?? "",
+  deleted: q.is_deleted === true,
 });
 
 async function api<T>(rt: Runtime, method: string, path: string, body?: unknown): Promise<T> {
@@ -39,14 +40,17 @@ async function api<T>(rt: Runtime, method: string, path: string, body?: unknown)
 export const APPROVED = "3";
 export const CONVERTED = "4";
 
+/** Without the deleted ones: Invoice Ninja still lists those as approved and refuses every change to them (400). */
 export async function approvedQuotes(rt: Runtime): Promise<Quote[]> {
   const { data } = await api<{ data: Raw[] }>(rt, "GET", `/quotes?${new URLSearchParams({ client_status: "approved", per_page: "100" })}`);
-  return data.filter((q) => String(q.status_id) === APPROVED).map(toQuote);
+  return data.filter((q) => String(q.status_id) === APPROVED && !q.is_deleted).map(toQuote);
 }
 
+/** The quote with that number; a deleted one only when no other has it. */
 export async function quoteByNumber(rt: Runtime, number: string): Promise<Quote | null> {
   const { data } = await api<{ data: Raw[] }>(rt, "GET", `/quotes?${new URLSearchParams({ number })}`);
-  const q = data.find((x) => x.number === number);
+  const found = data.filter((x) => x.number === number);
+  const q = found.find((x) => !x.is_deleted) ?? found[0];
   return q ? toQuote(q) : null;
 }
 

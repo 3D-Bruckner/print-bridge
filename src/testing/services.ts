@@ -5,7 +5,15 @@ import type { Runtime } from "../runtime.ts";
 import { fakeFetch, type Call } from "./fetch.ts";
 
 export type Printer = { status: string; task: string; grams: string; start: string; end: string };
-export type FakeQuote = { id: string; number: string; status_id: string; custom_value2: string; private_notes: string; invoice_id: string };
+export type FakeQuote = {
+  id: string;
+  number: string;
+  status_id: string;
+  custom_value2: string;
+  private_notes: string;
+  invoice_id: string;
+  is_deleted?: boolean;
+};
 export type FakeInvoice = { id: string; number: string; status_id: string; custom_value2: string; quote: string };
 
 export function fakeServices(rt: Runtime, printer: Printer) {
@@ -57,6 +65,8 @@ export function fakeServices(rt: Runtime, printer: Printer) {
         const store = m[1] === "quotes" ? quotes : invoices;
         const e = store.get(m[2]!) as Record<string, unknown> | undefined;
         if (!e) return new Response(null, { status: 404 });
+        // Invoice Ninja refuses to change what is deleted, though it still lists it.
+        if (c.method === "PUT" && e.is_deleted) return new Response(null, { status: 400 });
         if (c.method === "PUT") Object.assign(e, JSON.parse(String(c.body)));
         return Response.json({ data: e });
       }

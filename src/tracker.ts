@@ -13,6 +13,7 @@ import { addQuoteNote, APPROVED, approvedQuotes, CONVERTED, getQuote, invoiceFor
 import type { PrintRow } from "./db/store.ts";
 import { push } from "./push.ts";
 import type { Runtime } from "./runtime.ts";
+import { ServiceError } from "./serviceerror.ts";
 
 /** When the bridge first looked at Bambuddy's archive: an ended print that began before it is history, not work. */
 const SINCE = "since";
@@ -70,8 +71,22 @@ async function minute(rt: Runtime): Promise<void> {
     rt.log.info({ prints: prints.length }, "print-bridge: first look at the archive; what is there is left alone");
     return;
   }
-  for (const p of prints) await follow(rt, p, waiting);
+  // One print Invoice Ninja refuses must not hold up the ones after it; the minute still counts as failed.
+  let refused: ServiceError | null = null;
+  for (const p of prints) {
+    try {
+      await follow(rt, p, waiting);
+    } catch (e) {
+      if (!(e instanceof ServiceError) || !onlyThisRequest(e)) throw e;
+      rt.log.warn({ print: p.id, error: e.message }, "print-bridge: a print was refused; on with the next");
+      refused ??= e;
+    }
+  }
+  if (refused) throw refused;
 }
+
+/** A 4xx about the one request; a wrong token, too many requests or a service that is down would meet every print. */
+const onlyThisRequest = (e: ServiceError) => e.status !== null && e.status >= 400 && e.status < 500 && ![401, 403, 429].includes(e.status);
 
 /** Approved quotes without a Druckstatus get "wartet"; the quotes waiting now. */
 async function markWaiting(rt: Runtime): Promise<Quote[]> {
@@ -105,8 +120,20 @@ async function follow(rt: Runtime, p: Print, waiting: Quote[]): Promise<void> {
     row = await begin(rt, p, waiting);
   }
   if (row.state !== "running" || !row.quote_id) return;
+  if (p.status !== "completed" && p.status !== "failed") return;
+  if ((await getQuote(rt, row.quote_id)).deleted) return quoteDeleted(rt, row);
   if (p.status === "completed") return finish(rt, row, p);
-  if (p.status === "failed") return fail(rt, row);
+  return fail(rt, row);
+}
+
+/** The quote was deleted after its print began. Not "done": a restored quote must not count this print as one of its parts (P9). */
+async function quoteDeleted(rt: Runtime, row: PrintRow): Promise<void> {
+  rt.store.updatePrint(row.start, { state: "unmatched" }, now(rt));
+  rt.log.warn({ quote: row.quote_number }, "print-bridge: a print ended whose quote is deleted");
+  await push(rt, {
+    title: `Angebot gelöscht: ${row.quote_number}`,
+    message: `Der Druck zu ${row.quote_number} ist beendet, aber das Angebot ist gelöscht: nichts eingetragen, keine Rechnung.`,
+  });
 }
 
 async function unmatched(rt: Runtime, id: string, name: string, message: string): Promise<PrintRow> {
@@ -126,6 +153,7 @@ async function begin(rt: Runtime, p: Print, waiting: Quote[]): Promise<PrintRow>
   if (number) {
     quote = await quoteByNumber(rt, number);
     if (!quote) return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber dieses Angebot gibt es nicht; nichts eingetragen.`);
+    if (quote.deleted) return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber das Angebot ist gelöscht; nichts eingetragen.`);
     if (quote.statusId !== APPROVED && quote.statusId !== CONVERTED)
       return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber das Angebot ist noch nicht angenommen; nichts eingetragen.`);
   } else if (p.name && waiting.length === 1) {
