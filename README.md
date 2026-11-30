@@ -24,11 +24,11 @@ flowchart LR
 
 **Orders, every minute:**
 
-- **marks approved quotes as waiting:** an approved quote gets Druckstatus `wartet`;
-- **follows the print:** it reads the Bambu A1's prints from Bambuddy's archive, and when a print starts, its quote is `im Druck`;
-- **finishes the quote:** when the print ends, the quote gets a line with the time and grams, Druckstatus `fertig`, and an invoice **draft**, and Marcel gets a push.
+- **makes the draft:** an approved quote becomes an invoice **draft** with Druckstatus `wartet`, and Marcel gets a push with its number;
+- **follows the print:** it reads the Bambu A1's prints from Bambuddy's archive, and when a print starts, its draft is `im Druck`;
+- **finishes the job:** when the print ends, the draft's private notes get a line with the time and grams, Druckstatus is `fertig`, and Marcel gets a push. He checks and sends the draft.
 
-A print finds its quote by the quote's number in its name (`3D-2026-0010 Vase`, or `3D-2026-0010 Vase (2/3)` for part 2 of 3). Without a number, it is private and attached to nothing; while quotes wait, one push without sound names them. The bridge sends nothing to a customer and starts no print.
+A print finds its job by the quote's or the invoice's number in its name (`3D-AN-2026-0016 Vase` or `3D-RE-2026-0006 Vase`, with `(2/3)` at the end for part 2 of 3). Only an invoice made from a quote is a job. Without a number, a print is private and attached to nothing; while drafts wait, one push without sound names them. The bridge sends nothing to a customer, writes only to drafts and starts no print.
 
 **Live picture, every 3 s:** while a print runs and isn't hidden, visitors get the camera picture and the status, progress and end time, never the job's name. A failed status, a failed camera or a picture older than 30 s reads as "not printing". A running print without a picture for 10 minutes sends one push.
 

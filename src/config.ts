@@ -21,6 +21,8 @@ export type Config = {
   cameraNtfyUrl?: string;
   /** PRINT_QUOTE_PATTERN: a quote's number as it appears in a print's name. */
   quotePattern: RegExp;
+  /** PRINT_INVOICE_PATTERN: an invoice's number as it appears in a print's name. */
+  invoicePattern: RegExp;
   dataDir: string;
   port: number;
 };
@@ -39,6 +41,7 @@ const schema = z.object({
   PRINT_NTFY_URL: z.preprocess(blank, z.url({ protocol: /^https?$/, error: "PRINT_NTFY_URL must be an http(s) URL" }).optional()),
   PRINT_CAMERA_NTFY_URL: z.preprocess(blank, z.url({ protocol: /^https?$/, error: "PRINT_CAMERA_NTFY_URL must be an http(s) URL" }).optional()),
   PRINT_QUOTE_PATTERN: optional,
+  PRINT_INVOICE_PATTERN: optional,
   PRINT_PLANNER_URL: z.preprocess(blank, z.url({ protocol: /^https?$/, error: "PRINT_PLANNER_URL must be an http(s) URL" }).optional()),
   PRINT_PLANNER_TOKEN: optional,
   PRINT_PLANNER_STREAM: optional,
@@ -61,12 +64,13 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   const parsed = schema.safeParse(env);
   if (!parsed.success) throw new Error(parsed.error.issues.map((i) => i.message).join("; "));
   const e = parsed.data;
-  let quotePattern: RegExp;
-  try {
-    quotePattern = new RegExp(e.PRINT_QUOTE_PATTERN ?? "\\b3D-\\d{4}-\\d{4}\\b");
-  } catch {
-    throw new Error("PRINT_QUOTE_PATTERN must be a regular expression");
-  }
+  const pattern = (name: "PRINT_QUOTE_PATTERN" | "PRINT_INVOICE_PATTERN", standard: string): RegExp => {
+    try {
+      return new RegExp(e[name] ?? standard);
+    } catch {
+      throw new Error(`${name} must be a regular expression`);
+    }
+  };
   const config: Config = {
     bambuddy: { url: trim(e.PRINT_BAMBUDDY_URL), key: e.PRINT_BAMBUDDY_KEY ?? null },
     invoiceNinja: { url: trim(e.PRINT_INVOICENINJA_URL), token: e.PRINT_INVOICENINJA_TOKEN ?? null },
@@ -76,7 +80,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       e.PRINT_PLANNER_URL && e.PRINT_PLANNER_TOKEN
         ? { url: trim(e.PRINT_PLANNER_URL), token: e.PRINT_PLANNER_TOKEN, stream: e.PRINT_PLANNER_STREAM ?? "3d-bruckner" }
         : null,
-    quotePattern,
+    quotePattern: pattern("PRINT_QUOTE_PATTERN", "\\b3D-AN-\\d{4}-\\d{4,}\\b"),
+    invoicePattern: pattern("PRINT_INVOICE_PATTERN", "\\b3D-RE-\\d{4}-\\d{4,}\\b"),
     dataDir: e.DATA_DIR ?? "/data",
     port: e.PORT ?? 8080,
   };

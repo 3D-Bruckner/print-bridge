@@ -1,30 +1,44 @@
-// Invoice Ninja v5 with a token of a user allowed quotes and invoices: approved quotes, a quote by number, Druckstatus (custom_value2,
-// "Druckstatus|wartet,im Druck,fertig,verschickt" in the company's custom fields), a line added to a quote's private notes, and the
-// conversion of a quote into an invoice draft (Invoice Ninja's own: a draft, the documents copied, nothing sent).
+// Invoice Ninja v5 with a token on Marcel's account: approved quotes, their conversion into an invoice draft (Invoice Ninja's own: a
+// draft, the documents copied, nothing sent), and on such a draft Druckstatus (custom_value2, "Druckstatus|wartet,im
+// Druck,fertig,verschickt" in the company's custom fields) and a line in its private notes. Quotes are only read and converted.
 import type { Runtime } from "./runtime.ts";
 import { call, ServiceError } from "./serviceerror.ts";
 
-export type Quote = { id: string; number: string; statusId: string; druckstatus: string; privateNotes: string; invoiceId: string; deleted: boolean };
+export type Quote = { id: string; number: string; statusId: string; invoiceId: string; deleted: boolean };
+export type Invoice = { id: string; number: string; statusId: string; druckstatus: string; privateNotes: string; deleted: boolean };
 export type Druckstatus = "wartet" | "im Druck" | "fertig" | "verschickt";
 
-type Raw = { id: string; number: string; status_id: string; custom_value2?: string; private_notes?: string; invoice_id?: string; is_deleted?: boolean };
+type Raw = {
+  id: string;
+  number: string;
+  status_id: string;
+  custom_value2?: string | null;
+  private_notes?: string | null;
+  invoice_id?: string;
+  is_deleted?: boolean;
+};
 const toQuote = (q: Raw): Quote => ({
   id: q.id,
   number: q.number,
   statusId: String(q.status_id),
-  druckstatus: q.custom_value2 ?? "",
-  privateNotes: q.private_notes ?? "",
   invoiceId: q.invoice_id ?? "",
   deleted: q.is_deleted === true,
+});
+const toInvoice = (i: Raw): Invoice => ({
+  id: i.id,
+  number: i.number,
+  statusId: String(i.status_id),
+  druckstatus: i.custom_value2 ?? "",
+  privateNotes: i.private_notes ?? "",
+  deleted: i.is_deleted === true,
 });
 
 const only = (body: unknown, ...keys: string[]) => typeof body === "object" && body !== null && Object.keys(body).sort().join() === keys.sort().join();
 
 /** Everything the bridge may ask of Invoice Ninja (ADR 0007): nothing here emails, sends, marks as sent or approves. */
 export function allowed(method: string, path: string, body: unknown): boolean {
-  if (method === "GET") return /^\/quotes\?(client_status|number)=[^/]*$/.test(path) || /^\/(quotes|invoices)\/[^/?#]+$/.test(path);
-  if (method === "PUT" && /^\/quotes\/[^/?#]+$/.test(path)) return only(body, "custom_value2") || only(body, "private_notes");
-  if (method === "PUT" && /^\/invoices\/[^/?#]+$/.test(path)) return only(body, "custom_value2");
+  if (method === "GET") return /^\/(quotes|invoices)\?(client_status|number)=[^/]*$/.test(path) || /^\/(quotes|invoices)\/[^/?#]+$/.test(path);
+  if (method === "PUT") return /^\/invoices\/[^/?#]+$/.test(path) && (only(body, "custom_value2") || only(body, "private_notes"));
   if (method !== "POST" || path !== "/quotes/bulk" || !only(body, "action", "ids")) return false;
   const b = body as { action: unknown; ids: unknown };
   return b.action === "convert_to_invoice" && Array.isArray(b.ids) && b.ids.length === 1;
@@ -56,45 +70,39 @@ const PARTIAL = "3";
 export const APPROVED = "3";
 export const CONVERTED = "4";
 
-/** Without the deleted ones: Invoice Ninja still lists those as approved and refuses every change to them (400). */
+const list = async (rt: Runtime, what: "quotes" | "invoices", query: Record<string, string>): Promise<Raw[]> =>
+  (await api<{ data: Raw[] }>(rt, "GET", `/${what}?${new URLSearchParams(query)}`)).data;
+const one = async (rt: Runtime, what: "quotes" | "invoices", id: string): Promise<Raw> =>
+  (await api<{ data: Raw }>(rt, "GET", `/${what}/${encodeURIComponent(id)}`)).data;
+
+/** Without the deleted ones: Invoice Ninja still lists those as approved (ADR 0003). */
 export async function approvedQuotes(rt: Runtime): Promise<Quote[]> {
-  const { data } = await api<{ data: Raw[] }>(rt, "GET", `/quotes?${new URLSearchParams({ client_status: "approved", per_page: "100" })}`);
-  return data.filter((q) => String(q.status_id) === APPROVED && !q.is_deleted).map(toQuote);
+  const quotes = (await list(rt, "quotes", { client_status: "approved", per_page: "100" })).map(toQuote);
+  return quotes.filter((q) => q.statusId === APPROVED && !q.deleted);
 }
 
-/** The quote with that number; a deleted one only when no other has it. */
-export async function quoteByNumber(rt: Runtime, number: string): Promise<Quote | null> {
-  const { data } = await api<{ data: Raw[] }>(rt, "GET", `/quotes?${new URLSearchParams({ number })}`);
-  const found = data.filter((x) => x.number === number);
-  const q = found.find((x) => !x.is_deleted) ?? found[0];
-  return q ? toQuote(q) : null;
+/** The one with that number; a deleted one only when no other has it. */
+const byNumber = <T extends { number: string; deleted: boolean }>(all: T[], number: string): T | null => {
+  const found = all.filter((x) => x.number === number);
+  return found.find((x) => !x.deleted) ?? found[0] ?? null;
+};
+export const quoteByNumber = async (rt: Runtime, number: string) => byNumber((await list(rt, "quotes", { number })).map(toQuote), number);
+export const invoiceByNumber = async (rt: Runtime, number: string) => byNumber((await list(rt, "invoices", { number })).map(toInvoice), number);
+
+/** The quote an invoice was made from, among the newest 100: Invoice Ninja knows the link only from the quote's side. */
+export async function quoteOf(rt: Runtime, invoiceId: string): Promise<Quote | null> {
+  const quotes = (await list(rt, "quotes", { client_status: "converted", per_page: "100", sort: "id|desc" })).map(toQuote);
+  return quotes.find((q) => q.invoiceId === invoiceId) ?? null;
 }
 
-export async function getQuote(rt: Runtime, id: string): Promise<Quote> {
-  return toQuote((await api<{ data: Raw }>(rt, "GET", `/quotes/${encodeURIComponent(id)}`)).data);
+/** The drafts whose print is awaited. */
+export async function waitingDrafts(rt: Runtime): Promise<Invoice[]> {
+  const drafts = (await list(rt, "invoices", { client_status: "draft", per_page: "100" })).map(toInvoice);
+  return drafts.filter((i) => isDraft(i) && i.druckstatus === "wartet");
 }
 
-export async function setDruckstatus(rt: Runtime, id: string, value: Druckstatus): Promise<void> {
-  await api(rt, "PUT", `/quotes/${encodeURIComponent(id)}`, { custom_value2: value });
-}
-
-/** Adds `line` to the quote's private notes, unless it is there already (an earlier try whose answer was lost). */
-export async function addQuoteNote(rt: Runtime, id: string, line: string): Promise<void> {
-  const q = await getQuote(rt, id);
-  if (q.privateNotes.split("\n").includes(line)) return;
-  await api(rt, "PUT", `/quotes/${encodeURIComponent(id)}`, { private_notes: q.privateNotes ? `${q.privateNotes}\n${line}` : line });
-}
-
-export type Invoice = { id: string; number: string; statusId: string; deleted: boolean };
-
-async function getInvoice(rt: Runtime, id: string): Promise<Invoice> {
-  const { data } = await api<{ data: { id: string; number: string; status_id: string; is_deleted?: boolean } }>(
-    rt,
-    "GET",
-    `/invoices/${encodeURIComponent(id)}`,
-  );
-  return { id: data.id, number: data.number, statusId: String(data.status_id), deleted: data.is_deleted === true };
-}
+export const getQuote = async (rt: Runtime, id: string) => toQuote(await one(rt, "quotes", id));
+export const getInvoice = async (rt: Runtime, id: string) => toInvoice(await one(rt, "invoices", id));
 
 export const isDraft = (i: Invoice) => i.statusId === DRAFT && !i.deleted;
 
@@ -110,19 +118,26 @@ export async function isOpen(rt: Runtime, id: string): Promise<boolean> {
 }
 
 /** Druckstatus of an invoice, only while it is a draft (ADR 0007). False when it isn't, and nothing is written. */
-export async function setDraftDruckstatus(rt: Runtime, id: string, value: Druckstatus): Promise<boolean> {
-  if (!isDraft(await getInvoice(rt, id))) return false;
-  await api(rt, "PUT", `/invoices/${encodeURIComponent(id)}`, { custom_value2: value });
+export async function setDruckstatus(rt: Runtime, id: string, value: Druckstatus): Promise<boolean> {
+  const i = await getInvoice(rt, id);
+  if (!isDraft(i)) return false;
+  if (i.druckstatus !== value) await api(rt, "PUT", `/invoices/${encodeURIComponent(id)}`, { custom_value2: value });
   return true;
 }
 
-/** Invoice Ninja's own conversion of the quote, or the invoice an earlier one made. Whether it is a draft is the caller's to check. */
-export async function invoiceFor(rt: Runtime, quoteId: string): Promise<Invoice> {
-  let q = await getQuote(rt, quoteId);
-  if (q.statusId !== CONVERTED || !q.invoiceId) {
-    await api(rt, "POST", "/quotes/bulk", { action: "convert_to_invoice", ids: [quoteId] });
-    q = await getQuote(rt, quoteId);
-    if (!q.invoiceId) throw new Error("Invoice Ninja did not convert the quote");
-  }
+/** Adds `line` to a draft's private notes, unless it is there already (an earlier try whose answer was lost). False when it is no draft. */
+export async function addNote(rt: Runtime, id: string, line: string): Promise<boolean> {
+  const i = await getInvoice(rt, id);
+  if (!isDraft(i)) return false;
+  if (!i.privateNotes.split("\n").includes(line))
+    await api(rt, "PUT", `/invoices/${encodeURIComponent(id)}`, { private_notes: i.privateNotes ? `${i.privateNotes}\n${line}` : line });
+  return true;
+}
+
+/** Invoice Ninja's own conversion of an approved quote. Whether the invoice is a draft is the caller's to check. */
+export async function convert(rt: Runtime, quoteId: string): Promise<Invoice> {
+  await api(rt, "POST", "/quotes/bulk", { action: "convert_to_invoice", ids: [quoteId] });
+  const q = await getQuote(rt, quoteId);
+  if (!q.invoiceId) throw new Error("Invoice Ninja did not convert the quote");
   return getInvoice(rt, q.invoiceId);
 }
