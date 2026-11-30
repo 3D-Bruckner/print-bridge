@@ -1,5 +1,5 @@
 // The planner (planner#21): each finished month's completed prints, as Bambuddy archives them, become the 3D Bruckner stream's measured
-// grams of PLA and of PETG and print hours per print, pushed to the planner's POST /api/values with its API token. A print counts as
+// grams of PLA and of PETG and print hours per print, pushed to the planner's POST /api/v1/values with its API token. A print counts as
 // an order (an order is usually one print). A mixed print's grams are split evenly over its materials: the archive has one total. The
 // planner keeps one value per month, so pushing the same month again changes nothing; the job runs every hour and sends the last
 // finished month. Without PRINT_PLANNER_URL and PRINT_PLANNER_TOKEN it sends nothing.
@@ -50,7 +50,7 @@ export async function pushToPlanner(rt: Runtime): Promise<boolean> {
   if (!stats) return false;
   const source = `Bambuddy via print-bridge: ${stats.prints} print${stats.prints === 1 ? "" : "s"} completed in ${last}`;
   const value = (key: string, v: number) => ({ stream: planner.stream, key, value: v, fromMonth: last, source });
-  const r = await call(rt, "planner", `${planner.url}/api/values`, {
+  const r = await call(rt, "planner", `${planner.url}/api/v1/values`, {
     method: "POST",
     headers: { authorization: `Bearer ${planner.token}`, "content-type": "application/json" },
     body: JSON.stringify({
