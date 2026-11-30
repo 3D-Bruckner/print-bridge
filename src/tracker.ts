@@ -1,26 +1,27 @@
-// The print-bridge's minute: approved quotes wait; a print that starts belongs to its quote (im Druck); a print
-// that ends writes its time and grams to the quote and, with its last part, makes the invoice draft (fertig); a failed one puts the quote
-// back to waiting. The prints are Bambuddy's archive (one entry per print, by its id); every step is written down before the next
-// (src/db), so a failure in the middle is picked up the next minute without writing anything twice. Without its key and token it does
-// nothing.
+// The print-bridge's minute. An approved quote becomes an invoice draft, and that draft is the job to print (ADR 0008): it waits; a print
+// with the quote's or the invoice's number in its name belongs to it (im Druck); a print that ends writes its time and grams to the
+// draft, and with its last part it is fertig; a failed one puts it back to waiting. Marcel checks and sends the draft. The prints are
+// Bambuddy's archive (one entry per print, by its id); every step is written down before the next (src/db), so a failure in the middle
+// is picked up the next minute without writing anything twice. Without its key and token it does nothing.
 //
-// Converting is the one step that is hard to undo, so it happens only when everything is certain (ADR 0006): the
-// print was seen running, or began after the bridge first looked; its name carries the number of an approved quote;
-// every part is done; and the quote isn't converted already (a reprint is noted).
+// Only an approved quote is converted, only drafts are written to, and nothing is ever sent (ADR 0007).
 import { recentPrints, type Print } from "./bambuddy.ts";
 import { configured } from "./config.ts";
 import {
-  addQuoteNote,
+  addNote,
   APPROVED,
   approvedQuotes,
+  convert,
   CONVERTED,
+  getInvoice,
   getQuote,
-  invoiceFor,
+  invoiceByNumber,
   isDraft,
   isOpen,
   quoteByNumber,
-  setDraftDruckstatus,
+  quoteOf,
   setDruckstatus,
+  waitingDrafts,
   type Invoice,
   type Quote,
 } from "./invoiceninja.ts";
@@ -35,6 +36,8 @@ const SINCE = "since";
 const CONVERTING = "converting";
 /** The invoice of a conversion that was no draft: until it is dealt with, nothing is converted (ADR 0007). */
 const NOT_A_DRAFT = "not_a_draft";
+/** A number from before 2026-11-30, which a quote and an invoice may share. */
+const OLD_NUMBER = /\b3D-\d{4}-\d{4}\b/;
 /** After this many failed minutes in a row, one push. */
 const STUCK_AFTER = 30;
 
@@ -80,41 +83,92 @@ const seen = (rt: Runtime, id: string) =>
   rt.store.insertPrint({ start: id, task: "", quote_id: null, quote_number: null, part: null, parts: null, state: "seen" }, now(rt));
 
 async function minute(rt: Runtime): Promise<void> {
-  const waiting = await markWaiting(rt);
+  // One quote or print Invoice Ninja refuses must not hold up the ones after it; the minute still counts as failed.
+  const refused: ServiceError[] = [];
+  const each = async <T>(all: T[], what: (one: T) => Promise<void>): Promise<void> => {
+    for (const one of all) {
+      try {
+        await what(one);
+      } catch (e) {
+        if (!(e instanceof ServiceError) || !onlyThisRequest(e)) throw e;
+        rt.log.warn({ error: e.message }, "print-bridge: a quote or print was refused; on with the next");
+        refused.push(e);
+      }
+    }
+  };
+  await checkLostConversion(rt);
+  await each(await approvedQuotes(rt), (q) => makeDraft(rt, q));
   const prints = await recentPrints(rt);
   if (!rt.store.getState(SINCE)) {
-    // The first look: everything archived so far happened before the bridge was there (ADR 0006).
+    // The first look: everything archived so far happened before the bridge was there (ADR 0008).
     for (const p of prints) seen(rt, p.id);
     rt.store.setState(SINCE, now(rt));
     rt.log.info({ prints: prints.length }, "print-bridge: first look at the archive; what is there is left alone");
-    return;
-  }
-  // One print Invoice Ninja refuses must not hold up the ones after it; the minute still counts as failed.
-  let refused: ServiceError | null = null;
-  for (const p of prints) {
-    try {
-      await follow(rt, p, waiting);
-    } catch (e) {
-      if (!(e instanceof ServiceError) || !onlyThisRequest(e)) throw e;
-      rt.log.warn({ print: p.id, error: e.message }, "print-bridge: a print was refused; on with the next");
-      refused ??= e;
-    }
-  }
-  if (refused) throw refused;
+  } else await each(prints, (p) => follow(rt, p));
+  if (refused[0]) throw refused[0];
 }
 
-/** A 4xx about the one request; a wrong token, too many requests or a service that is down would meet every print. */
+/** A 4xx about the one request; a wrong token, too many requests or a service that is down would meet every one. */
 const onlyThisRequest = (e: ServiceError) => e.status !== null && e.status >= 400 && e.status < 500 && ![401, 403, 429].includes(e.status);
 
-/** Approved quotes without a Druckstatus get "wartet"; the quotes waiting now. */
-async function markWaiting(rt: Runtime): Promise<Quote[]> {
-  const approved = await approvedQuotes(rt);
-  for (const q of approved.filter((x) => !x.druckstatus)) {
-    await setDruckstatus(rt, q.id, "wartet");
-    q.druckstatus = "wartet";
-    rt.log.info({ quote: q.number }, "print-bridge: quote approved, waits for its print");
+/** The conversion whose answer was lost, if there was one: it is checked now, or tried again with the approved quotes. */
+async function checkLostConversion(rt: Runtime): Promise<void> {
+  const id = rt.store.getState(CONVERTING);
+  if (!id) return;
+  let quote: Quote;
+  try {
+    quote = await getQuote(rt, id);
+  } catch (e) {
+    if (!(e instanceof ServiceError) || e.status !== 404) throw e;
+    return rt.store.setState(CONVERTING, "");
   }
-  return approved.filter((q) => q.druckstatus === "wartet");
+  if (quote.invoiceId) await converted(rt, quote, await getInvoice(rt, quote.invoiceId));
+  else rt.store.setState(CONVERTING, "");
+}
+
+const toldHeldUp = new WeakMap<object, Set<string>>();
+
+/** The approved quote as a draft, unless an earlier conversion made something else (ADR 0007): then it waits, with one push. */
+async function makeDraft(rt: Runtime, quote: Quote): Promise<void> {
+  const stopped = rt.store.getState(NOT_A_DRAFT);
+  if (stopped && (await isOpen(rt, stopped))) {
+    const told = toldHeldUp.get(rt.store) ?? new Set<string>();
+    toldHeldUp.set(rt.store, told);
+    if (told.has(quote.id)) return;
+    told.add(quote.id);
+    rt.log.warn({ quote: quote.number }, "print-bridge: not converted, an earlier conversion wasn't a draft");
+    await push(rt, {
+      title: `Umwandlung angehalten: ${quote.number}`,
+      message:
+        "Das Angebot ist angenommen, aber eine frühere Umwandlung war kein Entwurf. Es geht weiter, wenn jene Rechnung bezahlt, storniert oder gelöscht ist.",
+    });
+    return;
+  }
+  if (stopped) rt.store.setState(NOT_A_DRAFT, "");
+  rt.store.setState(CONVERTING, quote.id);
+  await converted(rt, quote, await convert(rt, quote.id));
+}
+
+async function converted(rt: Runtime, quote: Quote, invoice: Invoice): Promise<void> {
+  if (!isDraft(invoice) || !(await setDruckstatus(rt, invoice.id, "wartet"))) {
+    rt.store.transaction(() => {
+      rt.store.setState(NOT_A_DRAFT, invoice.id);
+      rt.store.setState(CONVERTING, "");
+    });
+    rt.log.error({ quote: quote.number, invoice: invoice.number }, "print-bridge: the conversion made no draft; nothing more is converted");
+    await push(rt, {
+      title: `Rechnung ${invoice.number} ist kein Entwurf`,
+      message: `Invoice Ninja hat aus ${quote.number} keinen Entwurf gemacht. An der Rechnung ist nichts eingetragen, und es wird kein Angebot mehr umgewandelt, bis sie bezahlt, storniert oder gelöscht ist.`,
+      priority: 5,
+    });
+    return;
+  }
+  rt.store.setState(CONVERTING, "");
+  rt.log.info({ quote: quote.number, invoice: invoice.number }, "print-bridge: quote approved, its draft waits for its print");
+  await push(rt, {
+    title: `Auftrag: ${invoice.number}`,
+    message: `${quote.number} ist angenommen, der Rechnungsentwurf ${invoice.number} ist angelegt. Zum Drucken eine der beiden Nummern in den Namen.`,
+  });
 }
 
 /** "… (2/3)" at the end of a print's name: part 2 of 3; "bad" for a suffix that looks like one but isn't. */
@@ -126,81 +180,112 @@ function partOf(name: string): { part: number; parts: number } | "bad" | null {
   return part >= 1 && parts >= part ? { part, parts } : "bad";
 }
 
-async function follow(rt: Runtime, p: Print, waiting: Quote[]): Promise<void> {
-  let row = rt.store.print(p.id);
+async function follow(rt: Runtime, p: Print): Promise<void> {
+  let row: PrintRow | null | undefined = rt.store.print(p.id);
   if (!row) {
     // An archive entry not seen before is work while it prints, or when it ended after the bridge first looked; one that never
-    // started (an uploaded file, not a print) or began before that is history (ADR 0006).
+    // started (an uploaded file, not a print) or began before that is history (ADR 0008).
     const since = Date.parse(rt.store.getState(SINCE)!);
     const began = p.startedAt ? Date.parse(p.startedAt) : NaN;
     const fresh = p.status === "printing" || ((p.status === "completed" || p.status === "failed") && began >= since - 60_000);
     if (!fresh) return seen(rt, p.id);
-    row = await begin(rt, p, waiting);
+    row = await begin(rt, p);
   }
-  if (row.state !== "running" || !row.quote_id) return;
+  if (!row || row.state !== "running" || !row.quote_id) return;
   if (p.status !== "completed" && p.status !== "failed") return;
-  if ((await getQuote(rt, row.quote_id)).deleted) return quoteDeleted(rt, row);
-  if (p.status === "completed") return finish(rt, row, p);
-  return fail(rt, row);
+  const quote = await getQuote(rt, row.quote_id);
+  if (!quote.invoiceId) return;
+  const invoice = await getInvoice(rt, quote.invoiceId);
+  if (quote.deleted || invoice.deleted) return jobDeleted(rt, row, invoice);
+  return p.status === "completed" ? finish(rt, row, p, invoice) : fail(rt, row, invoice);
 }
 
-/** The quote was deleted after its print began. Not "done": a restored quote must not count this print as one of its parts (ADR 0003). */
-async function quoteDeleted(rt: Runtime, row: PrintRow): Promise<void> {
+/** Quote or draft was deleted after the print began. Not "done": a restored one must not count this print as a part (ADR 0003). */
+async function jobDeleted(rt: Runtime, row: PrintRow, invoice: Invoice): Promise<void> {
   rt.store.updatePrint(row.start, { state: "unmatched" }, now(rt));
-  rt.log.warn({ quote: row.quote_number }, "print-bridge: a print ended whose quote is deleted");
+  rt.log.warn({ invoice: invoice.number }, "print-bridge: a print ended whose quote or draft is deleted");
   await push(rt, {
-    title: `Angebot gelöscht: ${row.quote_number}`,
-    message: `Der Druck zu ${row.quote_number} ist beendet, aber das Angebot ist gelöscht: nichts eingetragen, keine Rechnung.`,
+    title: `Auftrag gelöscht: ${invoice.number}`,
+    message: `Der Druck zu ${invoice.number} ist beendet, aber das Angebot oder der Rechnungsentwurf ist gelöscht: nichts eingetragen.`,
   });
 }
 
-async function unmatched(rt: Runtime, id: string, name: string, message: string): Promise<PrintRow> {
-  rt.store.insertPrint({ start: id, task: name, quote_id: null, quote_number: null, part: null, parts: null, state: "unmatched" }, now(rt));
-  await push(rt, { title: "Druck ohne Angebot", message });
-  rt.log.warn({ print: id }, "print-bridge: a print without a quote");
-  return rt.store.print(id)!;
+const record = (rt: Runtime, p: Print): PrintRow => {
+  rt.store.insertPrint({ start: p.id, task: p.name, quote_id: null, quote_number: null, part: null, parts: null, state: "unmatched" }, now(rt));
+  return rt.store.print(p.id)!;
+};
+
+async function unmatched(rt: Runtime, p: Print, why: string): Promise<PrintRow> {
+  const row = record(rt, p);
+  rt.log.warn({ print: p.id }, "print-bridge: a print that fits no job");
+  await push(rt, { title: "Druck ohne Auftrag", message: `${why}; nichts eingetragen.` });
+  return row;
 }
 
-/** A print without a quote number is private (ADR 0002): recorded, attached to nothing; while quotes wait, one push without sound. */
-async function privatePrint(rt: Runtime, p: Print, waiting: Quote[]): Promise<PrintRow> {
-  rt.store.insertPrint({ start: p.id, task: p.name, quote_id: null, quote_number: null, part: null, parts: null, state: "unmatched" }, now(rt));
-  rt.log.info({ print: p.id, waiting: waiting.length }, "print-bridge: a print without a quote number, taken as private");
+/** A print without a number is private (ADR 0002): recorded, attached to nothing; while drafts wait, one push without sound. */
+async function privatePrint(rt: Runtime, p: Print): Promise<PrintRow> {
+  const waiting = await waitingDrafts(rt);
+  const row = record(rt, p);
+  rt.log.info({ print: p.id, waiting: waiting.length }, "print-bridge: a print without a number, taken as private");
   if (waiting.length > 0)
     await push(rt, {
-      title: "Druck ohne Angebotsnummer",
-      message: `Es warten: ${waiting.map((q) => q.number).join(", ")}. Gehört er dazu, ihn in Invoice Ninja von Hand eintragen.`,
+      title: "Druck ohne Nummer",
+      message: `Es warten: ${waiting.map((i) => i.number).join(", ")}. Gehört er dazu, ihn in Invoice Ninja von Hand eintragen.`,
       priority: 2,
     });
+  return row;
+}
+
+const numbers = (name: string, pattern: RegExp): string[] => [...new Set([...name.matchAll(new RegExp(pattern, "g"))].map((m) => m[0]))];
+
+/** The quote a number in the print's name leads to, or why it leads to none. */
+async function fromQuoteNumber(rt: Runtime, number: string): Promise<Quote | string> {
+  const quote = await quoteByNumber(rt, number);
+  if (!quote) return `Der Druck nennt ${number}, aber dieses Angebot gibt es nicht`;
+  if (quote.deleted) return `Der Druck nennt ${number}, aber das Angebot ist gelöscht`;
+  if (quote.statusId !== APPROVED && quote.statusId !== CONVERTED) return `Der Druck nennt ${number}, aber das Angebot ist noch nicht angenommen`;
+  return quote;
+}
+
+async function fromInvoiceNumber(rt: Runtime, number: string): Promise<Quote | string> {
+  const invoice = await invoiceByNumber(rt, number);
+  if (!invoice) return `Der Druck nennt ${number}, aber diese Rechnung gibt es nicht`;
+  if (invoice.deleted) return `Der Druck nennt ${number}, aber die Rechnung ist gelöscht`;
+  const quote = await quoteOf(rt, invoice.id);
+  if (!quote || quote.deleted) return `Der Druck nennt ${number}, aber die Rechnung ist nicht aus einem Angebot (oder das Angebot ist gelöscht)`;
+  return quote;
+}
+
+/** A print not seen before: the job its numbers lead to, all of them to the same (ADR 0008). Null: not yet decided, again next minute. */
+async function begin(rt: Runtime, p: Print): Promise<PrintRow | null> {
+  const parts = partOf(p.name);
+  if (parts === "bad") return unmatched(rt, p, "Ein Druck hat einen Teil-Zusatz, der nicht passt (z. B. „(3/2)“)");
+  const old = p.name.match(OLD_NUMBER)?.[0];
+  if (old) return unmatched(rt, p, `Der Druck nennt ${old}, ein altes Format, das Angebot oder Rechnung sein kann`);
+  const quotes = numbers(p.name, rt.config.quotePattern);
+  const invoices = numbers(p.name, rt.config.invoicePattern);
+  if (quotes.length + invoices.length === 0) return privatePrint(rt, p);
+  let job: Quote | null = null;
+  for (const [number, find] of [...quotes.map((n) => [n, fromQuoteNumber] as const), ...invoices.map((n) => [n, fromInvoiceNumber] as const)]) {
+    const found = await find(rt, number);
+    if (typeof found === "string") return unmatched(rt, p, found);
+    if (job && job.id !== found.id) return unmatched(rt, p, `Der Druck nennt verschiedene Aufträge (${[...quotes, ...invoices].join(", ")})`);
+    job = found;
+  }
+  // Approved, but its draft isn't made yet (a conversion refused or held up).
+  if (!job?.invoiceId) return null;
+  const invoice = await getInvoice(rt, job.invoiceId);
+  if (invoice.deleted) return unmatched(rt, p, `Der Druck nennt ${job.number}, aber die Rechnung dazu ist gelöscht`);
+  rt.store.insertPrint(
+    { start: p.id, task: p.name, quote_id: job.id, quote_number: job.number, part: parts?.part ?? null, parts: parts?.parts ?? null, state: "running" },
+    now(rt),
+  );
+  rt.log.info({ quote: job.number, invoice: invoice.number }, "print-bridge: a print started");
+  if (!printed(invoice)) await setDruckstatus(rt, invoice.id, "im Druck");
   return rt.store.print(p.id)!;
 }
 
-/** A print not seen before: the approved quote its name has the number of (ADR 0006). */
-async function begin(rt: Runtime, p: Print, waiting: Quote[]): Promise<PrintRow> {
-  const number = p.name.match(rt.config.quotePattern)?.[0];
-  const parts = partOf(p.name);
-  if (parts === "bad") return unmatched(rt, p.id, p.name, "Ein Druck hat einen Teil-Zusatz, der nicht passt (z. B. „(3/2)“); nichts eingetragen.");
-  if (!number) return privatePrint(rt, p, waiting);
-  const quote = await quoteByNumber(rt, number);
-  if (!quote) return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber dieses Angebot gibt es nicht; nichts eingetragen.`);
-  if (quote.deleted) return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber das Angebot ist gelöscht; nichts eingetragen.`);
-  if (quote.statusId !== APPROVED && quote.statusId !== CONVERTED)
-    return unmatched(rt, p.id, p.name, `Der Druck nennt ${number}, aber das Angebot ist noch nicht angenommen; nichts eingetragen.`);
-  rt.store.insertPrint(
-    {
-      start: p.id,
-      task: p.name,
-      quote_id: quote.id,
-      quote_number: quote.number,
-      part: parts?.part ?? null,
-      parts: parts?.parts ?? null,
-      state: "running",
-    },
-    now(rt),
-  );
-  if (quote.statusId === APPROVED) await setDruckstatus(rt, quote.id, "im Druck");
-  rt.log.info({ quote: quote.number }, "print-bridge: a print started");
-  return rt.store.print(p.id)!;
-}
+const printed = (i: Invoice) => i.druckstatus === "fertig" || i.druckstatus === "verschickt";
 
 function duration(p: Print): string | null {
   const minutes =
@@ -215,9 +300,19 @@ function duration(p: Print): string | null {
 
 const de = (n: number) => n.toLocaleString("de-DE", { maximumFractionDigits: 1 });
 
-async function finish(rt: Runtime, row: PrintRow, p: Print): Promise<void> {
+async function finish(rt: Runtime, row: PrintRow, p: Print, invoice: Invoice): Promise<void> {
   const took = duration(p);
   const what = [took, p.grams !== null ? `${de(p.grams)} g` : null].filter(Boolean).join(", ");
+  const did = `Gedruckt${what ? ` (${what})` : ""}.`;
+  const done = async (title: string, message: string): Promise<void> => {
+    rt.store.updatePrint(row.start, { state: "done" }, now(rt));
+    await push(rt, { title: `${title}: ${invoice.number}`, message });
+  };
+  const nothingChanges = () => done("Nachdruck", `${did} An der Rechnung ändert sich nichts: gedruckt ist sie schon, oder sie ist kein Entwurf mehr.`);
+  // Only a print attached by a version from before ADR 0002, which still guessed the only waiting quote.
+  if (row.assumed) return done("Gedruckt, bitte prüfen", `${did} Der Druck hatte keine Nummer: gehört er dazu, ihn am Entwurf von Hand eintragen.`);
+  // note_written: it is this print's own "fertig", written by a try whose answer was lost.
+  if (!isDraft(invoice) || (printed(invoice) && !row.note_written)) return nothingChanges();
   if (!row.note_written) {
     const day = new Date(p.completedAt ?? p.startedAt ?? now(rt)).toLocaleDateString("de-DE", {
       day: "2-digit",
@@ -226,96 +321,31 @@ async function finish(rt: Runtime, row: PrintRow, p: Print): Promise<void> {
       timeZone: process.env.TZ || "Europe/Berlin",
     });
     const part = row.parts ? ` (Teil ${row.part}/${row.parts})` : "";
-    await addQuoteNote(rt, row.quote_id!, `Gedruckt am ${day}${part}${what ? `: ${what}` : ""}`);
+    if (!(await addNote(rt, invoice.id, `Gedruckt am ${day}${part}${what ? `: ${what}` : ""}`))) return nothingChanges();
     rt.store.updatePrint(row.start, { note_written: 1 }, now(rt));
   }
-  const quote = await getQuote(rt, row.quote_id!);
-  const done = async (title: string, message: string): Promise<void> => {
-    rt.store.updatePrint(row.start, { state: "done" }, now(rt));
-    await push(rt, { title, message });
-  };
-  const converted = async (invoice: Invoice): Promise<void> => {
-    if (!isDraft(invoice) || !(await setDraftDruckstatus(rt, invoice.id, "fertig"))) {
-      rt.store.transaction(() => {
-        rt.store.setState(NOT_A_DRAFT, invoice.id);
-        rt.store.setState(CONVERTING, "");
-        rt.store.updatePrint(row.start, { state: "done" }, now(rt));
-      });
-      rt.log.error({ quote: row.quote_number, invoice: invoice.number }, "print-bridge: the conversion made no draft; nothing more is converted");
-      await push(rt, {
-        title: `Rechnung ${invoice.number} ist kein Entwurf`,
-        message: `Invoice Ninja hat aus ${row.quote_number} keinen Entwurf gemacht. An der Rechnung ist nichts eingetragen, und es wird kein Angebot mehr umgewandelt, bis sie bezahlt, storniert oder gelöscht ist.`,
-        priority: 5,
-      });
-      return;
-    }
-    rt.store.setState(CONVERTING, "");
-    rt.log.info({ quote: row.quote_number, invoice: invoice.number }, "print-bridge: printed, invoice draft made");
-    return done(`Fertig: ${row.quote_number}`, `Gedruckt${what ? ` (${what})` : ""}. Rechnungsentwurf ${invoice.number} ist angelegt: prüfen und senden.`);
-  };
-  if (quote.statusId === CONVERTED && rt.store.getState(CONVERTING) === quote.id) return converted(await invoiceFor(rt, quote.id));
-  // A reprint of a quote that is an invoice already: noted, nothing else (ADR 0006).
-  if (quote.statusId === CONVERTED) {
-    const invoice = await invoiceFor(rt, quote.id);
-    return done(
-      `Nachdruck: ${row.quote_number}`,
-      `Gedruckt${what ? ` (${what})` : ""} und notiert; die Rechnung ${invoice.number} gibt es schon, an ihr ändert sich nichts.`,
-    );
-  }
-  if (quote.statusId !== APPROVED)
-    return done(
-      `Gedruckt: ${row.quote_number}`,
-      `Gedruckt${what ? ` (${what})` : ""} und notiert; das Angebot ist nicht mehr angenommen, also keine Rechnung.`,
-    );
-  // Only a print attached by a version from before ADR 0002, which still guessed the only waiting quote.
-  if (row.assumed)
-    return done(
-      `Gedruckt, bitte prüfen: ${row.quote_number}`,
-      `Der Druck ohne Nummer ist fertig${what ? ` (${what})` : ""} und bei ${row.quote_number} eingetragen. Gehört er dazu, das Angebot in Invoice Ninja von Hand in eine Rechnung umwandeln.`,
-    );
   if (row.parts && !lastPart(rt, row)) {
-    await setDruckstatus(rt, row.quote_id!, "im Druck");
-    return done(`Teil ${row.part}/${row.parts} fertig: ${row.quote_number}`, `Gedruckt${what ? ` (${what})` : ""}.`);
+    await setDruckstatus(rt, invoice.id, "im Druck");
+    return done(`Teil ${row.part}/${row.parts} fertig`, did);
   }
-  const stopped = rt.store.getState(NOT_A_DRAFT);
-  if (stopped) {
-    if (await isOpen(rt, stopped)) return heldUp(rt, row);
-    rt.store.setState(NOT_A_DRAFT, "");
-  }
-  await setDruckstatus(rt, row.quote_id!, "fertig");
-  rt.store.setState(CONVERTING, row.quote_id!);
-  return converted(await invoiceFor(rt, row.quote_id!));
+  if (!(await setDruckstatus(rt, invoice.id, "fertig"))) return nothingChanges();
+  rt.log.info({ invoice: invoice.number }, "print-bridge: printed");
+  return done("Fertig", `${did} Der Rechnungsentwurf ist bereit: prüfen und senden.`);
 }
 
-const toldHeldUp = new WeakMap<object, Set<string>>();
-
-/** An earlier conversion made something other than a draft (ADR 0007): this print stays as it is and is tried again every minute. */
-async function heldUp(rt: Runtime, row: PrintRow): Promise<void> {
-  const told = toldHeldUp.get(rt.store) ?? new Set<string>();
-  toldHeldUp.set(rt.store, told);
-  if (told.has(row.start)) return;
-  told.add(row.start);
-  rt.log.warn({ quote: row.quote_number }, "print-bridge: not converted, an earlier conversion wasn't a draft");
-  await push(rt, {
-    title: `Umwandlung angehalten: ${row.quote_number}`,
-    message: "Der Druck ist fertig, aber eine frühere Umwandlung war kein Entwurf. Es geht weiter, wenn jene Rechnung bezahlt, storniert oder gelöscht ist.",
-  });
-}
-
-/** Whether this part completes the quote: every part 1..parts done, this one included, each counted once (ADR 0006). */
+/** Whether this part completes the job: every part 1..parts done, this one included, each counted once (ADR 0008). */
 function lastPart(rt: Runtime, row: PrintRow): boolean {
   const others = rt.store.partsDone(row.quote_id!);
   const thisIsNew = !rt.store.partDone(row.quote_id!, row.part!);
   return others + (thisIsNew ? 1 : 0) >= row.parts!;
 }
 
-async function fail(rt: Runtime, row: PrintRow): Promise<void> {
-  const quote = await getQuote(rt, row.quote_id!);
-  if (quote.statusId === APPROVED) await setDruckstatus(rt, row.quote_id!, "wartet");
+async function fail(rt: Runtime, row: PrintRow, invoice: Invoice): Promise<void> {
+  const again = invoice.druckstatus === "im Druck" && !row.assumed && (await setDruckstatus(rt, invoice.id, "wartet"));
   rt.store.updatePrint(row.start, { state: "failed" }, now(rt));
-  rt.log.warn({ quote: row.quote_number }, "print-bridge: a print failed");
+  rt.log.warn({ invoice: invoice.number }, "print-bridge: a print failed");
   await push(rt, {
-    title: `Druck fehlgeschlagen: ${row.quote_number}`,
-    message: `Der Druck zu ${row.quote_number} ist abgebrochen; das Angebot wartet wieder auf seinen Druck.`,
+    title: `Druck fehlgeschlagen: ${invoice.number}`,
+    message: `Der Druck zu ${invoice.number} ist abgebrochen; ${again ? "der Auftrag wartet wieder auf seinen Druck" : "am Rechnungsentwurf ändert sich nichts"}.`,
   });
 }

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by [ADR 0008](0008-the-invoice-draft-comes-first.md)
 date: 2026-11-20
 decision-makers: Marcel Bruckner
 ---

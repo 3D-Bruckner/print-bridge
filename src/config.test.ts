@@ -8,7 +8,9 @@ describe("loadConfig", () => {
   it("reads every setting, and waits without the tokens", () => {
     const c = loadConfig(TEST_ENV);
     expect(c).toMatchObject({ bambuddy: { url: "http://bambuddy.test:8000", key: "bb_test" }, dataDir: "/data", port: 8080 });
-    expect(c.quotePattern.test("3D-2026-0010 Vase")).toBe(true);
+    expect("3D-AN-2026-0010 Vase".match(c.quotePattern)?.[0]).toBe("3D-AN-2026-0010");
+    expect("Vase 3D-RE-2026-10006".match(c.invoicePattern)?.[0]).toBe("3D-RE-2026-10006");
+    expect("3D-2026-0010 Vase").not.toMatch(c.quotePattern);
     expect(configured(c)).toBe(true);
     expect(configured(loadConfig({ ...TEST_ENV, PRINT_BAMBUDDY_KEY: "" }))).toBe(false);
   });
@@ -18,6 +20,7 @@ describe("loadConfig", () => {
       /PRINT_BAMBUDDY_URL.*PRINT_INVOICENINJA_URL/,
     );
     expect(() => loadConfig({ ...TEST_ENV, PRINT_QUOTE_PATTERN: "(" })).toThrow(/PRINT_QUOTE_PATTERN/);
+    expect(() => loadConfig({ ...TEST_ENV, PRINT_INVOICE_PATTERN: "(" })).toThrow(/PRINT_INVOICE_PATTERN/);
   });
 });
 

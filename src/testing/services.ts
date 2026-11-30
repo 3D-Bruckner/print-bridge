@@ -14,7 +14,7 @@ export type FakeQuote = {
   invoice_id: string;
   is_deleted?: boolean;
 };
-export type FakeInvoice = { id: string; number: string; status_id: string; custom_value2: string; quote: string; is_deleted?: boolean };
+export type FakeInvoice = { id: string; number: string; status_id: string; custom_value2: string; private_notes: string; quote: string; is_deleted?: boolean };
 
 export function fakeServices(rt: Runtime, printer: Printer) {
   const quotes = new Map<string, FakeQuote>();
@@ -62,8 +62,15 @@ export function fakeServices(rt: Runtime, printer: Printer) {
       if (p === "/quotes" && c.method === "GET") {
         const number = url.searchParams.get("number");
         const status = url.searchParams.get("client_status");
-        const list = [...quotes.values()].filter((q) => (number ? q.number === number : true) && (status === "approved" ? q.status_id === "3" : true));
+        const list = [...quotes.values()].filter(
+          (q) => (number ? q.number === number : true) && (status === "approved" ? q.status_id === "3" : status === "converted" ? q.invoice_id !== "" : true),
+        );
         return Response.json({ data: list });
+      }
+      if (p === "/invoices" && c.method === "GET") {
+        const number = url.searchParams.get("number");
+        const drafts = url.searchParams.get("client_status") === "draft";
+        return Response.json({ data: [...invoices.values()].filter((i) => (number ? i.number === number : true) && (drafts ? i.status_id === "1" : true)) });
       }
       const m = p.match(/^\/(quotes|invoices)\/([^/]+)$/);
       if (m && m[2] !== "bulk") {
@@ -83,9 +90,10 @@ export function fakeServices(rt: Runtime, printer: Printer) {
           if (q.status_id !== "3") continue;
           const inv = {
             id: `i${++n}`,
-            number: `3D-2026-${String(4 + n).padStart(4, "0")}`,
+            number: `3D-RE-2026-${String(4 + n).padStart(4, "0")}`,
             status_id: conversion.status,
             custom_value2: q.custom_value2,
+            private_notes: q.private_notes,
             quote: q.id,
           };
           invoices.set(inv.id, inv);
