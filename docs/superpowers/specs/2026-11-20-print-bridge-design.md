@@ -10,7 +10,8 @@ Every minute, from the homelab (it only connects out):
 
 1. **Approved quotes wait.** An approved quote (Invoice Ninja status `approved`) without a Druckstatus gets `wartet`.
 2. **A print starts.** Bambuddy's archive has a new entry that is `printing`. The print
-   is the quote whose number (`3D-2026-0010`) is in the print's task name; a print without a number is private (P4). The quote gets Druckstatus `im Druck`.
+   is the quote whose number (`3D-2026-0010`) is in the print's task name; without a number, the one quote that is `wartet`, if there
+   is exactly one (the push says it was assumed). The quote gets Druckstatus `im Druck`.
 3. **A print ends.**
    - `completed`: the quote's private notes get a line `Gedruckt am <Datum>: <Aufgabe>, <Dauer>, <Gramm> g`. A task name ending in
      `(k/m)` (`3D-2026-0010 Vase (2/3)`) is part k of m. When the last part is done (or there are no parts), Druckstatus `fertig`, the
@@ -29,16 +30,13 @@ Every minute, from the homelab (it only connects out):
   Assistant token; Spoolman gets the filament used from Bambuddy.
 - **P3 No orders service:** Invoice Ninja is the job list (an approved quote with Druckstatus `wartet`); the bridge talks to it with a
   token of an Invoice Ninja user allowed only quotes and invoices (the order-flow spec's accepted risk).
-- **P4 A print finds its quote by number in its name**, only an approved one (or a converted one, as a reprint). A print
-  without a number is private: recorded, attached to nothing, and only while quotes wait pushed once, without sound (ADR 0001, which
-  replaced the guess of the only waiting quote on 2026-11-30). A wrong number is pushed loudly and left alone.
+- **P4 A print finds its quote by number in its name**, only an approved one (or a converted one, as a reprint); else the only
+  waiting one, which is noted but never converted (Marcel converts by hand after the push); never a guess between two. A print with no
+  quote is pushed and left alone. (Changed after the review of 2026-11-20: a wrong conversion is the worst outcome.)
 - **P9 Converting only when certain:** the print was seen running, or began after the bridge first saw the printer on (an old
   "finish" after a night switched off is history); every part `1..m` done, each counted once; the quote not converted already (a
   reprint is noted and pushed, its invoice and Druckstatus untouched). Invoice Ninja's `auto_convert_quote` is off (checked
   2026-11-20), so approved quotes stay approved until the bridge or Marcel converts them.
-- **P11 A deleted quote is no quote:** Invoice Ninja still lists it as approved but refuses every change to it, so it is never waiting
-  and never matched. A print whose quote is deleted before it ends is closed as unmatched, with a push and nothing written. A print
-  Invoice Ninja refuses doesn't hold up the others; the minute still counts as failed (P10).
 - **P10 Stuck is pushed:** 30 failed minutes in a row (a wrong token, a service down, a wrong printer prefix) push once; `/health`
   shows the last minute that worked.
 - **P5 The first start doesn't act on what it finds:** the print the A1 reports at that moment is recorded as seen, so an old finished

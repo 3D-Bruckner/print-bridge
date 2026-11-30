@@ -126,7 +126,7 @@ async function follow(rt: Runtime, p: Print, waiting: Quote[]): Promise<void> {
   return fail(rt, row);
 }
 
-/** The quote was deleted after its print began. Not "done": a restored quote must not count this print as one of its parts (P9). */
+/** The quote was deleted after its print began. Not "done": a restored quote must not count this print as one of its parts (ADR 0003). */
 async function quoteDeleted(rt: Runtime, row: PrintRow): Promise<void> {
   rt.store.updatePrint(row.start, { state: "unmatched" }, now(rt));
   rt.log.warn({ quote: row.quote_number }, "print-bridge: a print ended whose quote is deleted");
@@ -143,7 +143,7 @@ async function unmatched(rt: Runtime, id: string, name: string, message: string)
   return rt.store.print(id)!;
 }
 
-/** A print without a quote number is private (ADR 0001): recorded, attached to nothing; while quotes wait, one push without sound. */
+/** A print without a quote number is private (ADR 0002): recorded, attached to nothing; while quotes wait, one push without sound. */
 async function privatePrint(rt: Runtime, p: Print, waiting: Quote[]): Promise<PrintRow> {
   rt.store.insertPrint({ start: p.id, task: p.name, quote_id: null, quote_number: null, part: null, parts: null, state: "unmatched" }, now(rt));
   rt.log.info({ print: p.id, waiting: waiting.length }, "print-bridge: a print without a quote number, taken as private");
@@ -229,7 +229,7 @@ async function finish(rt: Runtime, row: PrintRow, p: Print): Promise<void> {
       `Gedruckt: ${row.quote_number}`,
       `Gedruckt${what ? ` (${what})` : ""} und notiert; das Angebot ist nicht mehr angenommen, also keine Rechnung.`,
     );
-  // Only a print attached by a version from before ADR 0001, which still guessed the only waiting quote.
+  // Only a print attached by a version from before ADR 0002, which still guessed the only waiting quote.
   if (row.assumed)
     return done(
       `Gedruckt, bitte prüfen: ${row.quote_number}`,

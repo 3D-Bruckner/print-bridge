@@ -103,7 +103,7 @@ sequenceDiagram
   Spoolman (homelab ADR-0249). H1 decided as **H1a, read only** (the A1 stays in cloud mode; prints are started from Bambu Studio
   or Handy). It reads **Bambuddy's print archive** (status, task name, grams, start, end) with a read-only API key; the first
   version read Home Assistant's bambu_lab, replaced on Marcel's word. A print finds its quote by the quote's number in its name
-  (`3D-2026-0010 Vase`, parts as `(2/3)`), else it is private (ADR 0001). Invoice Ninja's custom field `invoice2`
+  (`3D-2026-0010 Vase`, parts as `(2/3)`), else the only waiting quote, never converted. Invoice Ninja's custom field `invoice2`
   is "Druckstatus" (dropdown, set 2026-11-20).
 
 ## Decisions
