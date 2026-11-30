@@ -1,7 +1,7 @@
 {
   "name": "print-bridge",
-  "version": "0.5.0",
-  "description": "3dbruckner.de's printer at home and Invoice Ninja: an approved quote waits for its print, a finished print goes back to its quote and makes the invoice draft.",
+  "version": "0.6.0",
+  "description": "3dbruckner.de's printer at home and Invoice Ninja: an approved quote becomes an invoice draft, which waits for its print; a finished print goes back to its draft.",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
