@@ -1,6 +1,6 @@
 // The print-bridge's minute against Bambuddy and Invoice Ninja in memory (testing/services.ts).
 import { afterEach, describe, expect, it } from "vitest";
-import { tick } from "./tracker.ts";
+import { lastOk, tick } from "./tracker.ts";
 import { testRuntime } from "./testing/runtime.ts";
 import { fakeServices, type Printer } from "./testing/services.ts";
 import type { Runtime } from "./runtime.ts";
@@ -275,5 +275,88 @@ describe("the minute", () => {
     await firstTick(rt);
     for (let i = 0; i < 31; i++) await tick(rt);
     expect(svc.pushes[0]?.message).toContain("bambuddy answered 401");
+  });
+
+  it("leaves a deleted quote alone, though Invoice Ninja still lists it as approved", async () => {
+    const { rt, svc } = setup();
+    const q = svc.quote("3D-2026-0010", { is_deleted: true, custom_value2: "wartet" });
+    svc.quote("3D-2026-0011", { is_deleted: true });
+    await firstTick(rt);
+    Object.assign(svc.printer, finished("Vase"));
+    await tick(rt);
+    expect(svc.calls.filter((c) => c.method === "PUT")).toEqual([]);
+    expect([q.status_id, q.custom_value2]).toEqual(["3", "wartet"]);
+    expect(svc.pushes.map((p) => p.title)).toEqual(["Druck ohne Angebot"]);
+  });
+
+  it("says so when a print names a deleted quote", async () => {
+    const { rt, svc } = setup();
+    svc.quote("3D-2026-0010", { is_deleted: true });
+    await firstTick(rt);
+    Object.assign(svc.printer, running("3D-2026-0010 Vase"));
+    await tick(rt);
+    await tick(rt);
+    expect(svc.pushes).toEqual([{ title: "Druck ohne Angebot", message: "Der Druck nennt 3D-2026-0010, aber das Angebot ist gelöscht; nichts eingetragen." }]);
+  });
+
+  it("matches the quote that isn't deleted when two have the number", async () => {
+    const { rt, svc } = setup();
+    svc.quote("3D-2026-0010", { is_deleted: true });
+    const q = svc.quote("3D-2026-0010");
+    await firstTick(rt);
+    Object.assign(svc.printer, running("3D-2026-0010 Vase"));
+    await tick(rt);
+    expect(q.custom_value2).toBe("im Druck");
+  });
+
+  it.each(["finish", "failed"])("closes a print whose quote was deleted while it ran (%s), with one push and nothing written", async (status) => {
+    const { rt, svc } = setup();
+    const q = svc.quote("3D-2026-0010");
+    await firstTick(rt);
+    Object.assign(svc.printer, running("3D-2026-0010 Vase"));
+    await tick(rt);
+    q.is_deleted = true;
+    Object.assign(svc.printer, { ...finished("3D-2026-0010 Vase"), status });
+    await tick(rt);
+    await tick(rt);
+    expect(svc.pushes).toEqual([
+      {
+        title: "Angebot gelöscht: 3D-2026-0010",
+        message: "Der Druck zu 3D-2026-0010 ist beendet, aber das Angebot ist gelöscht: nichts eingetragen, keine Rechnung.",
+      },
+    ]);
+    expect([q.status_id, svc.invoices.size]).toEqual(["3", 0]);
+    expect(rt.store.print("1")!.state).toBe("unmatched");
+  });
+
+  it("goes on with the other prints when one is refused, and still counts the minute as failed", async () => {
+    const { rt, svc } = setup();
+    const a = svc.quote("3D-2026-0010");
+    const b = svc.quote("3D-2026-0011");
+    await firstTick(rt);
+    Object.assign(svc.printer, finished("3D-2026-0010 Vase", "2026-11-21T09:10:00+00:00"));
+    svc.failWhen((c) => (c.method === "PUT" && c.url.endsWith(`/quotes/${a.id}`) ? new Response(null, { status: 400 }) : undefined));
+    await tick(rt);
+    const ok = lastOk(rt);
+    rt.clock = () => new Date("2026-11-21T12:00:00.000Z");
+    Object.assign(svc.printer, finished("3D-2026-0011 Vase", "2026-11-21T09:20:00+00:00"));
+    await tick(rt);
+    expect([a.status_id, b.status_id]).toEqual(["3", "4"]);
+    expect(lastOk(rt)).toBe(ok);
+  });
+
+  it.each([401, 403, 429, 503])("stops at the first print when Invoice Ninja answers %s, which every print would get", async (status) => {
+    const { rt, svc } = setup();
+    svc.quote("3D-2026-0010");
+    svc.quote("3D-2026-0011");
+    await firstTick(rt);
+    const refuse = (c: { url: string }) => (/\/quotes\/q\d/.test(c.url) ? new Response(null, { status }) : undefined);
+    svc.failWhen(refuse);
+    Object.assign(svc.printer, finished("3D-2026-0010 Vase", "2026-11-21T09:10:00+00:00"));
+    await tick(rt);
+    Object.assign(svc.printer, finished("3D-2026-0011 Vase", "2026-11-21T09:20:00+00:00"));
+    const before = svc.calls.length;
+    await tick(rt);
+    expect(svc.calls.slice(before).filter((c) => /\/quotes\/q\d/.test(c.url))).toHaveLength(1);
   });
 });

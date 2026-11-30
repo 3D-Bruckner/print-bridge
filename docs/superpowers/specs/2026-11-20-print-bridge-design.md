@@ -37,6 +37,9 @@ Every minute, from the homelab (it only connects out):
   "finish" after a night switched off is history); every part `1..m` done, each counted once; the quote not converted already (a
   reprint is noted and pushed, its invoice and Druckstatus untouched). Invoice Ninja's `auto_convert_quote` is off (checked
   2026-11-20), so approved quotes stay approved until the bridge or Marcel converts them.
+- **P11 A deleted quote is no quote:** Invoice Ninja still lists it as approved but refuses every change to it, so it is never waiting
+  and never matched. A print whose quote is deleted before it ends is closed as unmatched, with a push and nothing written. A print
+  Invoice Ninja refuses doesn't hold up the others; the minute still counts as failed (P10).
 - **P10 Stuck is pushed:** 30 failed minutes in a row (a wrong token, a service down, a wrong printer prefix) push once; `/health`
   shows the last minute that worked.
 - **P5 The first start doesn't act on what it finds:** the print the A1 reports at that moment is recorded as seen, so an old finished
