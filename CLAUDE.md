@@ -20,5 +20,6 @@ package.json's version, merge, tag `vX.Y.Z`.
 - Code and logs English; Invoice Ninja's notes and the pushes German.
 - `src/config.ts` (`VARIABLES`) and `.env.example` list the same variables (`config.test.ts`). Only `src/db/` touches the database.
 - Tests never reach the network (`src/testing/services.ts` fakes Bambuddy, Invoice Ninja and ntfy).
+- Invoice Ninja gets only the calls `allowed` in `src/invoiceninja.ts` lists, and an invoice is written to only as a draft (ADR 0007).
 - Without its key and token the bridge starts, answers /health and waits. 30 failed minutes in a row push once.
 - Merge only when Marcel says so.

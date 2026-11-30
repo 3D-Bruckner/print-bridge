@@ -2,7 +2,7 @@
 // "Druckstatus|wartet,im Druck,fertig,verschickt" in the company's custom fields), a line added to a quote's private notes, and the
 // conversion of a quote into an invoice draft (Invoice Ninja's own: a draft, the documents copied, nothing sent).
 import type { Runtime } from "./runtime.ts";
-import { call } from "./serviceerror.ts";
+import { call, ServiceError } from "./serviceerror.ts";
 
 export type Quote = { id: string; number: string; statusId: string; druckstatus: string; privateNotes: string; invoiceId: string; deleted: boolean };
 export type Druckstatus = "wartet" | "im Druck" | "fertig" | "verschickt";
@@ -18,7 +18,20 @@ const toQuote = (q: Raw): Quote => ({
   deleted: q.is_deleted === true,
 });
 
+const only = (body: unknown, ...keys: string[]) => typeof body === "object" && body !== null && Object.keys(body).sort().join() === keys.sort().join();
+
+/** Everything the bridge may ask of Invoice Ninja (ADR 0007): nothing here emails, sends, marks as sent or approves. */
+export function allowed(method: string, path: string, body: unknown): boolean {
+  if (method === "GET") return /^\/quotes\?(client_status|number)=[^/]*$/.test(path) || /^\/(quotes|invoices)\/[^/?#]+$/.test(path);
+  if (method === "PUT" && /^\/quotes\/[^/?#]+$/.test(path)) return only(body, "custom_value2") || only(body, "private_notes");
+  if (method === "PUT" && /^\/invoices\/[^/?#]+$/.test(path)) return only(body, "custom_value2");
+  if (method !== "POST" || path !== "/quotes/bulk" || !only(body, "action", "ids")) return false;
+  const b = body as { action: unknown; ids: unknown };
+  return b.action === "convert_to_invoice" && Array.isArray(b.ids) && b.ids.length === 1;
+}
+
 async function api<T>(rt: Runtime, method: string, path: string, body?: unknown): Promise<T> {
+  if (!allowed(method, path, body)) throw new Error("not a call the bridge may make to Invoice Ninja");
   const r = await call(rt, "invoiceninja", `${rt.config.invoiceNinja.url}/api/v1${path}`, {
     method,
     headers: {
@@ -37,6 +50,9 @@ async function api<T>(rt: Runtime, method: string, path: string, body?: unknown)
   }
 }
 
+const DRAFT = "1";
+const SENT = "2";
+const PARTIAL = "3";
 export const APPROVED = "3";
 export const CONVERTED = "4";
 
@@ -58,8 +74,8 @@ export async function getQuote(rt: Runtime, id: string): Promise<Quote> {
   return toQuote((await api<{ data: Raw }>(rt, "GET", `/quotes/${encodeURIComponent(id)}`)).data);
 }
 
-export async function setDruckstatus(rt: Runtime, entity: "quotes" | "invoices", id: string, value: Druckstatus): Promise<void> {
-  await api(rt, "PUT", `/${entity}/${encodeURIComponent(id)}`, { custom_value2: value });
+export async function setDruckstatus(rt: Runtime, id: string, value: Druckstatus): Promise<void> {
+  await api(rt, "PUT", `/quotes/${encodeURIComponent(id)}`, { custom_value2: value });
 }
 
 /** Adds `line` to the quote's private notes, unless it is there already (an earlier try whose answer was lost). */
@@ -69,14 +85,44 @@ export async function addQuoteNote(rt: Runtime, id: string, line: string): Promi
   await api(rt, "PUT", `/quotes/${encodeURIComponent(id)}`, { private_notes: q.privateNotes ? `${q.privateNotes}\n${line}` : line });
 }
 
-/** The quote as an invoice draft: Invoice Ninja's conversion, or the invoice an earlier conversion made. */
-export async function invoiceFor(rt: Runtime, quoteId: string): Promise<{ id: string; number: string }> {
+export type Invoice = { id: string; number: string; statusId: string; deleted: boolean };
+
+async function getInvoice(rt: Runtime, id: string): Promise<Invoice> {
+  const { data } = await api<{ data: { id: string; number: string; status_id: string; is_deleted?: boolean } }>(
+    rt,
+    "GET",
+    `/invoices/${encodeURIComponent(id)}`,
+  );
+  return { id: data.id, number: data.number, statusId: String(data.status_id), deleted: data.is_deleted === true };
+}
+
+export const isDraft = (i: Invoice) => i.statusId === DRAFT && !i.deleted;
+
+/** Whether an invoice that should have been a draft still needs Marcel: sent or partly paid, and not deleted. */
+export async function isOpen(rt: Runtime, id: string): Promise<boolean> {
+  try {
+    const i = await getInvoice(rt, id);
+    return !i.deleted && (i.statusId === SENT || i.statusId === PARTIAL);
+  } catch (e) {
+    if (e instanceof ServiceError && e.status === 404) return false;
+    throw e;
+  }
+}
+
+/** Druckstatus of an invoice, only while it is a draft (ADR 0007). False when it isn't, and nothing is written. */
+export async function setDraftDruckstatus(rt: Runtime, id: string, value: Druckstatus): Promise<boolean> {
+  if (!isDraft(await getInvoice(rt, id))) return false;
+  await api(rt, "PUT", `/invoices/${encodeURIComponent(id)}`, { custom_value2: value });
+  return true;
+}
+
+/** Invoice Ninja's own conversion of the quote, or the invoice an earlier one made. Whether it is a draft is the caller's to check. */
+export async function invoiceFor(rt: Runtime, quoteId: string): Promise<Invoice> {
   let q = await getQuote(rt, quoteId);
   if (q.statusId !== CONVERTED || !q.invoiceId) {
     await api(rt, "POST", "/quotes/bulk", { action: "convert_to_invoice", ids: [quoteId] });
     q = await getQuote(rt, quoteId);
     if (!q.invoiceId) throw new Error("Invoice Ninja did not convert the quote");
   }
-  const inv = (await api<{ data: { id: string; number: string } }>(rt, "GET", `/invoices/${encodeURIComponent(q.invoiceId)}`)).data;
-  return { id: inv.id, number: inv.number };
+  return getInvoice(rt, q.invoiceId);
 }

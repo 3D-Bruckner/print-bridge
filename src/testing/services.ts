@@ -14,7 +14,7 @@ export type FakeQuote = {
   invoice_id: string;
   is_deleted?: boolean;
 };
-export type FakeInvoice = { id: string; number: string; status_id: string; custom_value2: string; quote: string };
+export type FakeInvoice = { id: string; number: string; status_id: string; custom_value2: string; quote: string; is_deleted?: boolean };
 
 export function fakeServices(rt: Runtime, printer: Printer) {
   const quotes = new Map<string, FakeQuote>();
@@ -25,6 +25,8 @@ export function fakeServices(rt: Runtime, printer: Printer) {
   const priorities: number[] = [];
   let fail: (c: Call) => Response | undefined = () => undefined;
   let n = 0;
+  /** The status Invoice Ninja gives an invoice it makes out of a quote; "1" is a draft. */
+  const conversion = { status: "1" };
   const f = fakeFetch(async (c) => {
     const refused = fail(c);
     if (refused) return refused;
@@ -79,7 +81,13 @@ export function fakeServices(rt: Runtime, printer: Printer) {
         for (const id of ids) {
           const q = quotes.get(id)!;
           if (q.status_id !== "3") continue;
-          const inv = { id: `i${++n}`, number: `3D-2026-${String(4 + n).padStart(4, "0")}`, status_id: "1", custom_value2: q.custom_value2, quote: q.id };
+          const inv = {
+            id: `i${++n}`,
+            number: `3D-2026-${String(4 + n).padStart(4, "0")}`,
+            status_id: conversion.status,
+            custom_value2: q.custom_value2,
+            quote: q.id,
+          };
           invoices.set(inv.id, inv);
           Object.assign(q, { status_id: "4", invoice_id: inv.id });
         }
@@ -96,6 +104,7 @@ export function fakeServices(rt: Runtime, printer: Printer) {
     archives,
     quotes,
     invoices,
+    conversion,
     pushes,
     priorities,
     quote: (number: string, over: Partial<FakeQuote> = {}) => {
