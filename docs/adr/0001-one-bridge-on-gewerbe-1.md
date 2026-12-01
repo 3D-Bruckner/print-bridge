@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, superseded in part by [ADR 0010](0010-the-rule-covers-access-from-outside-home.md)
 date: 2026-11-23
 decision-makers: Marcel Bruckner
 ---

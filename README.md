@@ -1,6 +1,6 @@
 # print-bridge
 
-The one service between the printer's Bambuddy and everything else of 3dbruckner.de, and the only service that calls Bambuddy, with one read-only API key. Where it runs is the deployment's business, not this repository's. Why: [`docs/adr/0001-one-bridge-on-gewerbe-1.md`](docs/adr/0001-one-bridge-on-gewerbe-1.md).
+The one service between the printer's Bambuddy and everything else of 3dbruckner.de, and the only service outside the home network that calls Bambuddy, with one read-only API key. Where it runs is the deployment's business, not this repository's. Why: [`docs/adr/0001-one-bridge-on-gewerbe-1.md`](docs/adr/0001-one-bridge-on-gewerbe-1.md).
 
 ```mermaid
 flowchart LR
