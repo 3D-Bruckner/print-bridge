@@ -2,7 +2,7 @@
 
 Status: agreed with Marcel on 2026-11-23 and built in 0.3.0. The decision is [ADR 0001](adr/0001-one-bridge-on-gewerbe-1.md).
 
-print-bridge, the homelab's `printer-live` and the live receiver on gewerbe-1 become one service on gewerbe-1. It is the only service that talks to Bambuddy, and everything else gets its printing data from it.
+print-bridge, the homelab's `printer-live` and the live receiver on gewerbe-1 become one service on gewerbe-1. It is the only service outside the home network that talks to Bambuddy, and everything else out there gets its printing data from it.
 
 ## Who talks to whom
 
@@ -43,13 +43,13 @@ flowchart LR
 
 ## The rule
 
-**No visitor request reaches home, and exactly one service, print-bridge, may call Bambuddy, with one limited key.** This replaces "nothing of 3dbruckner.de reaches into the home network" from the homelab's ADR-0220 and ADR-0270. Bambuddy is already reachable from the internet, so the bridge uses that address and needs no tunnel.
+**No visitor request reaches home, and from outside the home network exactly one service, print-bridge, may call Bambuddy, with one limited key.** A device in the home network may call Bambuddy directly, with its own key ([ADR 0010](adr/0010-the-rule-covers-access-from-outside-home.md)). This replaces "nothing of 3dbruckner.de reaches into the home network" from the homelab's ADR-0220 and ADR-0270. Bambuddy is already reachable from the internet, so the bridge uses that address and needs no tunnel.
 
 ## What changes
 
 - **Merged into print-bridge:** the order tracking, `printer-live` (status, camera picture, hide switch, dead-camera alert) and the live receiver (public picture, status and colours).
 - **Removed:** print-bridge and `printer-live` at home, the live receiver, its picture and colour uploads with their tokens, and the portfolio's own connection to Bambuddy with the colours in its export.
-- **Keys:** three Bambuddy keys become one.
+- **Keys:** the three Bambuddy keys of these services become one.
 - **Name:** it stays `print-bridge`, because it now really is the bridge. The rename in #9 is no longer planned.
 - **Unchanged:** the website reads prints and photos from the portfolio. noticebox still sends accepted orders by webhook to `invoiceninja-bridge`, with no polling. Selling rates stay in `print-pricing`.
 
