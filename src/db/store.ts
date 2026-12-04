@@ -1,10 +1,12 @@
 // The Store: every query the print-bridge makes. Domain code gets it as rt.store and never sees kysely or better-sqlite3.
 import type { Selectable } from "kysely";
 import { databaseAnswers, openDatabase } from "./connection.ts";
-import type { EventKind, EventsTable, PrintsTable } from "./schema.ts";
+import type { CasesTable, EventKind, EventsTable, PrintsTable } from "./schema.ts";
 
 export type PrintRow = Selectable<PrintsTable>;
 export type PrintPatch = Partial<Omit<PrintRow, "start">>;
+
+export type CaseRow = Selectable<CasesTable>;
 
 export type EventRow = Selectable<EventsTable>;
 export type NewEvent = { kind: EventKind; print?: string; subject: string; text: string; todo?: string; openKey?: string };
@@ -31,11 +33,16 @@ export type Store = {
   standingKeys(kind: EventKind): string[];
   /**
    * Deletes what is older: a plain event by its time, one that hung by when it was closed. Never one that hangs, nor one Marcel marked done
-   * whose cause can come back (it would hang again); a print's can't.
+   * whose cause can come back (it would hang again); a print's and a case's can't.
    */
   pruneEvents(before: string): void;
   /** What Marcel marked done last. */
   markedEvents(limit: number): EventRow[];
+  /** A quote's noticebox case, pending; nothing when the quote has one already. */
+  addCase(row: Omit<CaseRow, "state" | "updated_at">, at: string): void;
+  /** The cases not yet decided, oldest first. */
+  pendingCases(): CaseRow[];
+  settleCase(quoteId: string, state: "closed" | "skipped", at: string): void;
   getState(key: string): string | undefined;
   setState(key: string, value: string): void;
   transaction<T>(fn: () => T): T;
@@ -107,7 +114,7 @@ export function openStore(dataDir: string): Store {
           .where((eb) =>
             eb.or([
               eb("open_key", "is", null).and("at", "<", before),
-              eb("closed_at", "<", before).and(eb.or([eb("closed_by", "=", "bridge"), eb("open_key", "like", "print:%")])),
+              eb("closed_at", "<", before).and(eb.or([eb("closed_by", "=", "bridge"), eb("open_key", "like", "print:%"), eb("open_key", "like", "case:%")])),
             ]),
           ),
       ),
@@ -119,6 +126,15 @@ export function openStore(dataDir: string): Store {
           .where("kind", "=", kind)
           .where((eb) => eb.or([eb("closed_by", "is", null), eb("closed_by", "=", "marcel")])),
       ).flatMap((e) => e.open_key ?? []),
+    addCase: (row, at) =>
+      void run(
+        q
+          .insertInto("cases")
+          .values({ ...row, state: "pending", updated_at: at })
+          .onConflict((oc) => oc.column("quote_id").doNothing()),
+      ),
+    pendingCases: () => all(q.selectFrom("cases").selectAll().where("state", "=", "pending").orderBy("updated_at").orderBy("quote_id")),
+    settleCase: (quoteId, state, at) => void run(q.updateTable("cases").set({ state, updated_at: at }).where("quote_id", "=", quoteId)),
     getState: (key) => first(q.selectFrom("bridge_state").select("value").where("key", "=", key))?.value,
     setState: (key, value) =>
       void run(

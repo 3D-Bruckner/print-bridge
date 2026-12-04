@@ -4,7 +4,7 @@
 import type { Runtime } from "./runtime.ts";
 import { call, ServiceError } from "./serviceerror.ts";
 
-export type Quote = { id: string; number: string; statusId: string; invoiceId: string; deleted: boolean };
+export type Quote = { id: string; number: string; statusId: string; invoiceId: string; privateNotes: string; deleted: boolean };
 export type Invoice = { id: string; number: string; statusId: string; druckstatus: string; privateNotes: string; deleted: boolean };
 export type Druckstatus = "wartet" | "im Druck" | "fertig" | "verschickt";
 
@@ -25,6 +25,7 @@ const toQuote = (q: Raw): Quote => ({
   number: q.number || NO_NUMBER,
   statusId: String(q.status_id),
   invoiceId: q.invoice_id ?? "",
+  privateNotes: q.private_notes ?? "",
   deleted: q.is_deleted === true,
 });
 const toInvoice = (i: Raw): Invoice => ({

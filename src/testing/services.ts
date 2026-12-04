@@ -1,5 +1,6 @@
-// Bambuddy's archive (GET /api/v1/archives/), Invoice Ninja (quotes, invoices, their conversion) and ntfy in memory behind a fake fetch,
-// in the shapes the real ones answer with (Bambuddy 1.3.1's ArchiveResponse, Invoice Ninja 5.13). `printer` is what the A1 does now;
+// Bambuddy's archive (GET /api/v1/archives/), Invoice Ninja (quotes, invoices, their conversion), noticebox (a submission, a decision) and
+// ntfy in memory behind a fake fetch, in the shapes the real ones answer with (Bambuddy 1.3.1's ArchiveResponse, Invoice Ninja 5.13,
+// noticebox 0.30). `printer` is what the A1 does now;
 // every start it reports becomes an archive entry of its own, as Bambuddy makes one per print.
 import type { Runtime } from "../runtime.ts";
 import { fakeFetch, type Call } from "./fetch.ts";
@@ -16,10 +17,20 @@ export type FakeQuote = {
 };
 export type FakeInvoice = { id: string; number: string; status_id: string; custom_value2: string; private_notes: string; quote: string; is_deleted?: boolean };
 
+export type FakeSubmission = { id: string; form: string; state: string; closed_at: string | null; purged_at: string | null };
+
+/** Where the fake noticebox is; a test sets PRINT_NOTICEBOX_URL to it. */
+export const NOTICEBOX_URL = "https://noticebox.test";
+/** The order form's states, as on the live noticebox: which are closed. */
+const ORDER_STATES: Record<string, boolean> = { neu: false, angebot: false, angenommen: true, abgelehnt: true, spam: true };
+
 export function fakeServices(rt: Runtime, printer: Printer) {
   const quotes = new Map<string, FakeQuote>();
   const archives = new Map<string, Record<string, unknown>>();
   const invoices = new Map<string, FakeInvoice>();
+  const submissions = new Map<string, FakeSubmission>();
+  /** Every decision noticebox took, in order. */
+  const decisions: { id: string; to: string; reason: string }[] = [];
   const pushes: { title: string; message: string }[] = [];
   /** The priority of each push, in the same order. */
   const priorities: number[] = [];
@@ -35,6 +46,22 @@ export function fakeServices(rt: Runtime, printer: Printer) {
       pushes.push({ title: c.headers.title!, message: String(c.body) });
       priorities.push(Number(c.headers.priority));
       return new Response("ok");
+    }
+    if (c.url.startsWith(`${NOTICEBOX_URL}/api/v1/`)) {
+      const error = (status: number, code: string) => Response.json({ error: code, code }, { status });
+      if (c.headers.authorization !== "Bearer nb_test") return error(401, "unauthorized");
+      const m = url.pathname.match(/^\/api\/v1\/submissions\/([^/]+)(\/decisions)?$/);
+      const sub = m ? submissions.get(decodeURIComponent(m[1]!)) : undefined;
+      if (!m || !sub) return error(404, "not_found");
+      if (c.method === "GET" && !m[2]) return Response.json(sub);
+      if (c.method === "POST" && m[2]) {
+        const { to, reason } = JSON.parse(String(c.body)) as { to: string; reason: string };
+        if (!(to in ORDER_STATES)) return error(400, "invalid_input");
+        decisions.push({ id: sub.id, to, reason });
+        Object.assign(sub, { state: to, closed_at: ORDER_STATES[to] ? "2026-11-21T09:00:00.000Z" : null });
+        return Response.json(sub);
+      }
+      return error(405, "method_not_allowed");
     }
     if (c.url.startsWith(`${rt.config.bambuddy.url}/api/v1/archives/`)) {
       if (c.headers["x-api-key"] !== "bb_test") return new Response(JSON.stringify({ detail: "Not authenticated" }), { status: 401 });
@@ -115,13 +142,19 @@ export function fakeServices(rt: Runtime, printer: Printer) {
     conversion,
     pushes,
     priorities,
+    submissions,
+    decisions,
+    /** An approved quote; by default its notes name a submission of its own, open in state angebot. */
     quote: (number: string, over: Partial<FakeQuote> = {}) => {
+      const id = `q${++n}`;
+      const sub: FakeSubmission = { id: `s-${id}`, form: "3dbruckner-order", state: "angebot", closed_at: null, purged_at: null };
+      submissions.set(sub.id, sub);
       const q: FakeQuote = {
-        id: `q${++n}`,
+        id,
         number,
         status_id: "3",
         custom_value2: "",
-        private_notes: "Request from noticebox: https://inbox.test/x",
+        private_notes: `Request from noticebox: ${NOTICEBOX_URL}/forms/${sub.form}/submissions/${sub.id}\nAnfrage vom 20.11.2026`,
         invoice_id: "",
         ...over,
       };

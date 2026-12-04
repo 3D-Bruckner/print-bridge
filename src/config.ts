@@ -15,6 +15,9 @@ export type Config = {
   /** PRINT_PLANNER_URL, PRINT_PLANNER_TOKEN: the planner and an API token of it, for the measured grams and hours per print. Without
    *  both nothing is sent. PRINT_PLANNER_STREAM: the stream they belong to. */
   planner: { url: string; token: string; stream: string } | null;
+  /** PRINT_NOTICEBOX_URL, PRINT_NOTICEBOX_TOKEN: noticebox and an API token of it (read and write), to close an approved quote's case
+   *  as angenommen. Without both its cases are left alone. */
+  noticebox: { url: string; token: string } | null;
   /** PRINT_NTFY_URL: the topic Marcel's pushes go to. */
   ntfyUrl?: string;
   /** PRINT_CAMERA_NTFY_URL: the printer's topic, for the dead-camera alert. Default: PRINT_NTFY_URL. */
@@ -45,6 +48,8 @@ const schema = z.object({
   PRINT_PLANNER_URL: z.preprocess(blank, z.url({ protocol: /^https?$/, error: "PRINT_PLANNER_URL must be an http(s) URL" }).optional()),
   PRINT_PLANNER_TOKEN: optional,
   PRINT_PLANNER_STREAM: optional,
+  PRINT_NOTICEBOX_URL: z.preprocess(blank, z.url({ protocol: /^https?$/, error: "PRINT_NOTICEBOX_URL must be an http(s) URL" }).optional()),
+  PRINT_NOTICEBOX_TOKEN: optional,
   DATA_DIR: optional,
   PORT: z.preprocess(blank, z.coerce.number({ error: "PORT must be a port number" }).int().min(1).max(65535).optional()),
 });
@@ -80,6 +85,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       e.PRINT_PLANNER_URL && e.PRINT_PLANNER_TOKEN
         ? { url: trim(e.PRINT_PLANNER_URL), token: e.PRINT_PLANNER_TOKEN, stream: e.PRINT_PLANNER_STREAM ?? "3d-bruckner" }
         : null,
+    noticebox: e.PRINT_NOTICEBOX_URL && e.PRINT_NOTICEBOX_TOKEN ? { url: trim(e.PRINT_NOTICEBOX_URL), token: e.PRINT_NOTICEBOX_TOKEN } : null,
     quotePattern: pattern("PRINT_QUOTE_PATTERN", "\\b3D-AN-\\d{4}-\\d{4,}\\b"),
     invoicePattern: pattern("PRINT_INVOICE_PATTERN", "\\b3D-RE-\\d{4}-\\d{4,}\\b"),
     dataDir: e.DATA_DIR ?? "/data",

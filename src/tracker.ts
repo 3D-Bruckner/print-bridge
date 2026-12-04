@@ -2,7 +2,8 @@
 // with the quote's or the invoice's number in its name belongs to it (im Druck); a print that ends writes its time and grams to the
 // draft, and with its last part it is fertig; a failed one puts it back to waiting. Marcel checks and sends the draft. The prints are
 // Bambuddy's archive (one entry per print, by its id); every step is written down before the next (src/db), so a failure in the middle
-// is picked up the next minute without writing anything twice. Without its key and token it does nothing.
+// is picked up the next minute without writing anything twice. Without its key and token it does nothing. With noticebox's, the case
+// an approved quote came from is closed as angenommen once its draft is made (#54).
 //
 // Only an approved quote is converted, only drafts are written to, and nothing is ever sent (ADR 0007).
 import { recentPrints, type Print } from "./bambuddy.ts";
@@ -26,7 +27,8 @@ import {
   type Quote,
 } from "./invoiceninja.ts";
 import { BY_HAND, event, safely } from "./events.ts";
-import type { PrintRow } from "./db/store.ts";
+import type { CaseRow, PrintRow } from "./db/store.ts";
+import { accept, getSubmission, submissionOf } from "./noticebox.ts";
 import { push } from "./push.ts";
 import type { Runtime } from "./runtime.ts";
 import { ServiceError } from "./serviceerror.ts";
@@ -128,6 +130,7 @@ async function minute(rt: Runtime): Promise<void> {
     rt.store.setState(SINCE, now(rt));
     rt.log.info({ prints: prints.length }, "print-bridge: first look at the archive; what is there is left alone");
   } else await each(prints, (p) => follow(rt, p));
+  await closeCases(rt);
   if (refused[0]) throw refused[0];
 }
 
@@ -217,11 +220,16 @@ async function converted(rt: Runtime, quote: Quote, invoice: Invoice): Promise<v
     });
     return;
   }
+  const nb = rt.config.noticebox;
+  const found = nb ? submissionOf(quote.privateNotes, nb.url) : null;
   rt.store.transaction(() => {
     rt.store.setState(CONVERTING, "");
     rt.store.closeEvents(heldUp(quote.id), now(rt));
     event(rt, { kind: "draft", subject: invoice.number, text: `Entwurf angelegt aus ${quote.number}, wartet` });
+    if (typeof found === "object" && found) rt.store.addCase({ quote_id: quote.id, quote_number: quote.number, submission: found.id }, now(rt));
+    else if (found) event(rt, { kind: "case_skipped", subject: quote.number, text: NO_CASE[found] });
   });
+  if (typeof found === "string") rt.log.info({ quote: quote.number, why: found }, "print-bridge: the quote names no case of this noticebox; none is closed");
   rt.log.info({ quote: quote.number, invoice: invoice.number }, "print-bridge: quote approved, its draft waits for its print");
   await push(rt, {
     title: `Auftrag: ${invoice.number}`,
@@ -446,4 +454,51 @@ async function fail(rt: Runtime, row: PrintRow, invoice: Invoice): Promise<void>
     title: `Druck fehlgeschlagen: ${invoice.number}`,
     message: `Der Druck zu ${invoice.number} ist abgebrochen; ${then}.`,
   });
+}
+
+const NO_CASE = {
+  no_line: "Keine NoticeBox-Anfrage geschlossen: das Angebot nennt keine",
+  other_host: "Keine NoticeBox-Anfrage geschlossen: das Angebot nennt eine aus einer anderen NoticeBox",
+} as const;
+
+/** The cases of the drafts made so far, closed as angenommen; one noticebox is down for, or refuses the token of, all of them. */
+async function closeCases(rt: Runtime): Promise<void> {
+  if (!rt.config.noticebox) return;
+  for (const c of rt.store.pendingCases()) await closeCase(rt, c);
+}
+
+/**
+ * Read first, then decide: a decision whose answer was lost is found closed the next minute, so none is made twice. A case that is
+ * closed already, or gone, is left as it is; one noticebox refuses hangs for Marcel. A network error, a 5xx, 401, 403 or 429 leaves it
+ * pending, and the minute counts as failed.
+ */
+async function closeCase(rt: Runtime, c: CaseRow): Promise<void> {
+  const settle = (state: "closed" | "skipped", text: string, hangs = false) =>
+    rt.store.transaction(() => {
+      rt.store.settleCase(c.quote_id, state, now(rt));
+      event(rt, {
+        kind: state === "closed" ? "case_closed" : hangs ? "case_refused" : "case_skipped",
+        subject: c.quote_number,
+        text,
+        ...(hangs ? { openKey: `case:${c.quote_id}`, todo: "In NoticeBox von Hand schließen." } : {}),
+      });
+    });
+  try {
+    const s = await getSubmission(rt, c.submission);
+    if (s.closed) {
+      settle("skipped", `NoticeBox-Anfrage war schon geschlossen (${s.state})`);
+      return rt.log.info({ quote: c.quote_number, state: s.state }, "print-bridge: the quote's case was closed already");
+    }
+    await accept(rt, c.submission, `Angebot ${c.quote_number} in Invoice Ninja angenommen.`);
+    settle("closed", "NoticeBox-Anfrage als angenommen geschlossen");
+    rt.log.info({ quote: c.quote_number }, "print-bridge: the quote's case is closed as angenommen");
+  } catch (e) {
+    if (!(e instanceof ServiceError) || !onlyThisRequest(e)) throw e;
+    if (e.status === 404) {
+      settle("skipped", "Keine NoticeBox-Anfrage geschlossen: die genannte gibt es nicht (mehr)");
+      return rt.log.info({ quote: c.quote_number }, "print-bridge: the quote's case doesn't exist");
+    }
+    settle("skipped", `NoticeBox hat das Schließen als angenommen abgelehnt (${e.status})`, true);
+    rt.log.warn({ quote: c.quote_number, status: e.status }, "print-bridge: noticebox refused to close the quote's case");
+  }
 }

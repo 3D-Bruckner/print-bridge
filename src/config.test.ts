@@ -15,6 +15,16 @@ describe("loadConfig", () => {
     expect(configured(loadConfig({ ...TEST_ENV, PRINT_BAMBUDDY_KEY: "" }))).toBe(false);
   });
 
+  it("closes noticebox cases only with noticebox's URL and token", () => {
+    expect(loadConfig(TEST_ENV).noticebox).toBe(null);
+    expect(loadConfig({ ...TEST_ENV, PRINT_NOTICEBOX_URL: "https://nb.test/" }).noticebox).toBe(null);
+    expect(loadConfig({ ...TEST_ENV, PRINT_NOTICEBOX_URL: "https://nb.test/", PRINT_NOTICEBOX_TOKEN: "t" }).noticebox).toEqual({
+      url: "https://nb.test",
+      token: "t",
+    });
+    expect(() => loadConfig({ ...TEST_ENV, PRINT_NOTICEBOX_URL: "nb" })).toThrow(/PRINT_NOTICEBOX_URL/);
+  });
+
   it("names what is wrong", () => {
     expect(() => loadConfig({ ...TEST_ENV, PRINT_BAMBUDDY_URL: "bambuddy", PRINT_INVOICENINJA_URL: "ftp://x" })).toThrow(
       /PRINT_BAMBUDDY_URL.*PRINT_INVOICENINJA_URL/,

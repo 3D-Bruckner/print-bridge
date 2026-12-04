@@ -32,6 +32,7 @@ const TITLES: Partial<Record<EventKind, string>> = {
   held_up: "Umwandlung angehalten",
   minute: "print-bridge hängt",
   camera: "Kamera ohne Bild",
+  case_refused: "NoticeBox-Anfrage offen",
 };
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
