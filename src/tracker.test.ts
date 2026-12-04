@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { lastOk, tick } from "./tracker.ts";
 import { testRuntime } from "./testing/runtime.ts";
-import { fakeServices, type FakeQuote, type Printer } from "./testing/services.ts";
+import { fakeServices, NOTICEBOX_URL, type FakeQuote, type Printer } from "./testing/services.ts";
 import type { Runtime } from "./runtime.ts";
 
 const opened: Runtime[] = [];
@@ -110,7 +110,7 @@ describe("a print", () => {
     await tick(rt);
     await tick(rt);
     expect([inv.custom_value2, inv.status_id]).toEqual(["fertig", "1"]);
-    expect(inv.private_notes).toBe("Request from noticebox: https://inbox.test/x\nGedruckt am 21.11.2026: 2 h 13 min, 48,6 g");
+    expect(inv.private_notes).toBe(`${before}\nGedruckt am 21.11.2026: 2 h 13 min, 48,6 g`);
     expect(q.private_notes).toBe(before);
     expect(svc.pushes).toEqual([
       { title: `Fertig: ${inv.number}`, message: "Gedruckt (2 h 13 min, 48,6 g). Der Rechnungsentwurf ist bereit: prüfen und senden." },
@@ -488,6 +488,134 @@ describe("a conversion that makes no draft", () => {
     await tick(rt);
     expect(titles(svc)).toEqual([expect.stringContaining(title)]);
     expect(draftOf(svc, q).custom_value2).toBe(status === "1" ? "wartet" : "");
+  });
+});
+
+const NOTICEBOX = { PRINT_NOTICEBOX_URL: NOTICEBOX_URL, PRINT_NOTICEBOX_TOKEN: "nb_test" };
+const toNoticebox = (svc: Svc) => svc.calls.filter((c) => c.url.startsWith(NOTICEBOX_URL));
+const caseOf = (svc: Svc, q: FakeQuote) => svc.submissions.get(`s-${q.id}`)!;
+const kinds = (rt: Runtime) => rt.store.recentEvents(50).map((e) => e.kind);
+
+describe("an approved quote's noticebox case", () => {
+  it("is closed as angenommen when its draft is made, once, with the quote's number", async () => {
+    const { rt, svc } = setup(IDLE, NOTICEBOX);
+    const q = svc.quote(AN);
+    await firstTick(rt);
+    expect(caseOf(svc, q).state).toBe("angenommen");
+    expect(svc.decisions).toEqual([{ id: `s-${q.id}`, to: "angenommen", reason: `Angebot ${AN} in Invoice Ninja angenommen.` }]);
+    expect(kinds(rt)).toContain("case_closed");
+    await tick(rt);
+    await tick(rt);
+    expect(svc.decisions).toHaveLength(1);
+    expect(toNoticebox(svc)).toHaveLength(2);
+  });
+
+  it("is left alone, and the bridge works as before, without the token", async () => {
+    const { rt, svc } = setup(IDLE, { ...NOTICEBOX, PRINT_NOTICEBOX_TOKEN: "" });
+    const q = svc.quote(AN);
+    await firstTick(rt);
+    expect(draftOf(svc, q).custom_value2).toBe("wartet");
+    expect(toNoticebox(svc)).toEqual([]);
+    expect(caseOf(svc, q).state).toBe("angebot");
+    expect(rt.store.pendingCases()).toEqual([]);
+  });
+
+  it.each([
+    ["has no such line", "Angefragt per E-Mail"],
+    ["names another noticebox", "Request from noticebox: https://other.test/forms/3dbruckner-order/submissions/s1"],
+    ["names no submission", `Request from noticebox: ${NOTICEBOX_URL}/forms/3dbruckner-order`],
+    ["has it below the first line", `Angefragt per E-Mail\nRequest from noticebox: ${NOTICEBOX_URL}/forms/f/submissions/s1`],
+  ])("is skipped when the quote's notes %s", async (_, notes) => {
+    const { rt, svc } = setup(IDLE, NOTICEBOX);
+    const q = svc.quote(AN, { private_notes: notes });
+    await firstTick(rt);
+    expect(draftOf(svc, q).custom_value2).toBe("wartet");
+    expect(toNoticebox(svc)).toEqual([]);
+    expect(kinds(rt)).toContain("case_skipped");
+    expect(lastOk(rt)).not.toBe(null);
+  });
+
+  it.each(["angenommen", "abgelehnt", "spam"])("is skipped when it is closed already (%s)", async (state) => {
+    const { rt, svc } = setup(IDLE, NOTICEBOX);
+    const q = svc.quote(AN);
+    Object.assign(caseOf(svc, q), { state, closed_at: "2026-11-20T10:00:00.000Z" });
+    await firstTick(rt);
+    expect(svc.decisions).toEqual([]);
+    expect(caseOf(svc, q).state).toBe(state);
+    expect(kinds(rt)).toContain("case_skipped");
+    expect(rt.store.pendingCases()).toEqual([]);
+  });
+
+  it("is skipped when it doesn't exist", async () => {
+    const { rt, svc } = setup(IDLE, NOTICEBOX);
+    const q = svc.quote(AN);
+    svc.submissions.delete(`s-${q.id}`);
+    await firstTick(rt);
+    expect(svc.decisions).toEqual([]);
+    expect(rt.store.pendingCases()).toEqual([]);
+    expect(rt.store.openEvents()).toEqual([]);
+    expect(lastOk(rt)).not.toBe(null);
+  });
+
+  it("hangs for Marcel when noticebox refuses the decision, and isn't tried again", async () => {
+    const { rt, svc } = setup(IDLE, NOTICEBOX);
+    const q = svc.quote(AN);
+    svc.failWhen((c) => (c.url.endsWith("/decisions") ? Response.json({ error: "invalid_input" }, { status: 400 }) : undefined));
+    await firstTick(rt);
+    await tick(rt);
+    expect(caseOf(svc, q).state).toBe("angebot");
+    expect(toNoticebox(svc).filter((c) => c.method === "POST")).toHaveLength(1);
+    expect(rt.store.openEvents().map((e) => [e.kind, e.subject])).toEqual([["case_refused", AN]]);
+    expect(lastOk(rt)).not.toBe(null);
+  });
+
+  it.each([null, 401, 503])("is tried again while noticebox is away (%s), the draft made anyway, and decided once", async (status) => {
+    const { rt, svc } = setup(IDLE, NOTICEBOX);
+    const q = svc.quote(AN);
+    svc.failWhen((c) => {
+      if (!c.url.startsWith(NOTICEBOX_URL)) return undefined;
+      if (status === null) throw new TypeError("fetch failed");
+      return new Response(null, { status });
+    });
+    await firstTick(rt);
+    expect(draftOf(svc, q).custom_value2).toBe("wartet");
+    expect(lastOk(rt)).toBe(null);
+    svc.failWhen(() => undefined);
+    await tick(rt);
+    await tick(rt);
+    expect(svc.decisions).toHaveLength(1);
+    expect(caseOf(svc, q).state).toBe("angenommen");
+    expect(lastOk(rt)).not.toBe(null);
+  });
+
+  it("is decided once when the decision's answer was lost", async () => {
+    const { rt, svc } = setup(IDLE, NOTICEBOX);
+    const q = svc.quote(AN);
+    let lost = true;
+    const inner = rt.fetch;
+    rt.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const r = await inner(input, init);
+      if (lost && String(input).endsWith("/decisions")) {
+        lost = false;
+        throw new TypeError("fetch failed");
+      }
+      return r;
+    }) as typeof fetch;
+    await firstTick(rt);
+    await tick(rt);
+    expect(svc.decisions).toHaveLength(1);
+    expect(caseOf(svc, q).state).toBe("angenommen");
+    expect(rt.store.pendingCases()).toEqual([]);
+  });
+
+  it("doesn't hold up the prints when noticebox is away", async () => {
+    const { rt, svc } = setup(IDLE, NOTICEBOX);
+    const q = svc.quote(AN);
+    svc.failWhen((c) => (c.url.startsWith(NOTICEBOX_URL) ? new Response(null, { status: 503 }) : undefined));
+    await firstTick(rt);
+    Object.assign(svc.printer, running(`${AN} Vase`));
+    await tick(rt);
+    expect(draftOf(svc, q).custom_value2).toBe("im Druck");
   });
 });
 

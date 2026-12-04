@@ -46,4 +46,18 @@ export const MIGRATIONS: Migration[] = [
       create index events_open_key on events (open_key);
     `,
   },
+  {
+    // The noticebox case of each quote the bridge made a draft of (#54), by the quote: pending until it is closed as angenommen (closed),
+    // or found closed, gone or refused (skipped). Written in the transaction of the draft, so the case is decided once.
+    name: "cases",
+    sql: `
+      create table cases (
+        quote_id text primary key,
+        quote_number text not null,
+        submission text not null,
+        state text not null check (state in ('pending', 'closed', 'skipped')),
+        updated_at text not null
+      );
+    `,
+  },
 ];

@@ -30,7 +30,10 @@ export type EventKind =
   | "held_up"
   | "minute"
   | "camera"
-  | "camera_back";
+  | "camera_back"
+  | "case_closed"
+  | "case_skipped"
+  | "case_refused";
 
 export interface EventsTable {
   id: Generated<number>;
@@ -48,7 +51,17 @@ export interface EventsTable {
   closed_by: "bridge" | "marcel" | null;
 }
 
+export interface CasesTable {
+  quote_id: string;
+  quote_number: string;
+  /** noticebox's id of the submission. */
+  submission: string;
+  state: "pending" | "closed" | "skipped";
+  updated_at: string;
+}
+
 export interface DB {
+  cases: CasesTable;
   events: EventsTable;
   prints: PrintsTable;
   bridge_state: { key: string; value: string };
