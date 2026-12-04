@@ -13,6 +13,7 @@ flowchart LR
   PB -->|"status every 3 s, picture while public,<br/>prints every minute, spools every 5 min"| B
   PB -->|"every minute"| IN
   PB -->|"pushes"| N["ntfy"]
+  PB -->|"closes accepted cases"| NB["NoticeBox"]
   V["Browser"] -->|"/status.json, /live.jpg"| C
   W["Website build"] -->|"/colors.json"| C
   P["Portfolio"] -->|"/costs, token"| C
@@ -25,6 +26,7 @@ flowchart LR
 **Orders, every minute:**
 
 - **makes the draft:** an approved quote becomes an invoice **draft** with Druckstatus `wartet`, and Marcel gets a push with its number;
+- **closes the request:** the NoticeBox case the quote came from (the `Request from noticebox: …` line in its private notes) is closed as `angenommen`; a case without the line, closed already or gone is left as it is ([ADR 0011](docs/adr/0011-an-accepted-quote-closes-its-noticebox-case.md));
 - **follows the print:** it reads the Bambu A1's prints from Bambuddy's archive, and when a print starts, its draft is `im Druck`;
 - **finishes the job:** when the print ends, the draft's private notes get a line with the time and grams, Druckstatus is `fertig`, and Marcel gets a push. He checks and sends the draft.
 
